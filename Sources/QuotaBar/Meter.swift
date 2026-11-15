@@ -14,7 +14,7 @@ struct Meter: View {
     let tint: Color
     var style: MeterStyle
     var height: CGFloat = 5
-    var track: Color = Color.white.opacity(0.16)
+    var track: Color = Color.primary.opacity(0.16)
 
     private static let segment: CGFloat = 5
     private static let gap: CGFloat = 2

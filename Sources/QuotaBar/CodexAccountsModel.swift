@@ -35,7 +35,12 @@ final class CodexAccountsModel: ObservableObject {
         return saved.contains { $0.id == activeID }
     }
 
+    /// Set by `seedForPreview`: previews keep their sample accounts and never
+    /// touch the keychain or spend a real account's tokens.
+    private var seeded = false
+
     func reload() async {
+        guard !seeded else { return }
         saved = await vault.accounts()
         activeID = await vault.live()?.accountID
     }
@@ -43,6 +48,7 @@ final class CodexAccountsModel: ObservableObject {
     /// Every kept account but the active one, read with its own tokens. A
     /// failure keeps the last good reading beside the reason.
     func readOthers() async {
+        guard !seeded else { return }
         await reload()
         let ids = others.map(\.id)
         guard !ids.isEmpty else {
@@ -96,6 +102,7 @@ final class CodexAccountsModel: ObservableObject {
 
     /// Off-screen renders (`--snapshot`): accounts to draw, without the keychain.
     func seedForPreview(saved: [CodexAccount], activeID: String?, readings: [String: Reading]) {
+        seeded = true
         self.saved = saved
         self.activeID = activeID
         self.readings = readings

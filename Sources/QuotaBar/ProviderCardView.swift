@@ -16,6 +16,7 @@ struct ProviderCardView: View {
     var forExport = false
 
     @State private var refreshing = false
+    @Environment(\.colorScheme) private var scheme
 
     private var phase: ProviderPhase? { store.states[id] }
     private var snapshot: UsageSnapshot? { phase?.snapshot }
@@ -30,6 +31,11 @@ struct ProviderCardView: View {
         .padding(compact ? 10 : 12)
         .menuGlassCard()
         .contextMenu { if !forExport { contextItems } }
+        // Loaded here, on the card, not in the sync row: that row is empty
+        // until a server is found, and a task on an empty view never runs.
+        .task {
+            if id == .claude, !forExport { await store.claudeSessions.refresh() }
+        }
     }
 
     // MARK: Header
@@ -37,19 +43,21 @@ struct ProviderCardView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 7) {
-                ProviderGlyph(id: id, size: 16, tint: .white)
+                // A tint picks the mark cut for black surfaces; on light
+                // glass the regular mark is the one that reads.
+                ProviderGlyph(id: id, size: 16, tint: scheme == .dark ? .white : nil)
                 Text(id.displayName)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.primary)
                 if let plan = planChip {
                     Text(plan)
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .tracking(0.6)
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(Color.primary.opacity(0.78))
                         .lineLimit(1)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
-                        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         // Where the reading came from, for providers with
                         // more than one way in.
                         .help(snapshot?.sourceLabel.map { source in
@@ -64,7 +72,7 @@ struct ProviderCardView: View {
                             .frame(width: 6, height: 6)
                             .help(status.sourceNote)
                     } else {
-                        ServiceStatusBadge(status: status, size: 10, ink: .white.opacity(0.65))
+                        ServiceStatusBadge(status: status, size: 10, ink: Color.primary.opacity(0.65))
                     }
                 }
                 // Beside the service status: the page may say all is well
@@ -96,7 +104,7 @@ struct ProviderCardView: View {
                 } else {
                     Text(account)
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(Color.primary.opacity(0.4))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -119,7 +127,7 @@ struct ProviderCardView: View {
                 ProgressView().controlSize(.mini)
                 Text(L10n.t("Loading…", "加载中…"))
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(Color.primary.opacity(0.55))
             }
         case let .failed(message):
             failure(message)
@@ -133,7 +141,7 @@ struct ProviderCardView: View {
                 } else if snapshot.windows.isEmpty {
                     Text(L10n.t("No quota windows reported.", "服务商未返回额度窗口。"))
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .foregroundStyle(Color.primary.opacity(0.5))
                 }
                 ForEach(primary(snapshot)) { window in
                     QuotaRowView(store: store, id: id, window: window, compact: compact, allowsPick: !forExport)
@@ -189,7 +197,7 @@ struct ProviderCardView: View {
             Spacer()
             Image(systemName: "chevron.down")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(Color.primary.opacity(0.45))
                 .rotationEffect(.degrees(expanded ? 180 : 0))
                 .frame(width: 44, height: 14)
                 .contentShape(Rectangle())
@@ -216,18 +224,18 @@ struct ProviderCardView: View {
                         .foregroundStyle(Color(hex: id.accentHex))
                     Text(L10n.t("Early resets", "限额重置次数"))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.primary)
                     Spacer()
                     if let earned = credits.totalEarned, earned > 0 {
                         Text(L10n.t("\(earned) given ·", "累计获得 \(earned) 次 ·"))
                             .font(.system(size: 11))
                             .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.45))
+                            .foregroundStyle(Color.primary.opacity(0.45))
                     }
                     Text(L10n.t("\(credits.available) available", "\(credits.available) 次可用"))
                         .font(.system(size: 11, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(credits.available > 0 ? Color(hex: id.accentHex) : .white.opacity(0.5))
+                        .foregroundStyle(credits.available > 0 ? Color(hex: id.accentHex) : Color.primary.opacity(0.5))
                 }
                 .contentShape(Rectangle())
                 .help(store.resetCreditHelp(credits))
@@ -235,6 +243,9 @@ struct ProviderCardView: View {
             }
             if id == .codex {
                 CodexAccountsSection(store: store, accounts: store.codexAccounts, compact: compact)
+            }
+            if id == .claude {
+                ClaudeSessionSyncSection(model: store.claudeSessions, compact: compact)
             }
             if let source = id.costSource {
                 trend(source)
@@ -249,7 +260,7 @@ struct ProviderCardView: View {
         return HStack(alignment: .bottom) {
             Text(L10n.t("Usage trend", "用量趋势"))
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.primary)
             Spacer(minLength: 12)
             if days.contains(where: { $0.tokens > 0 }) {
                 TrendBars(days: days, accent: Color(hex: id.accentHex))
@@ -257,7 +268,7 @@ struct ProviderCardView: View {
             } else {
                 Text(!store.logsReady ? L10n.t("Reading logs…", "正在读取日志…") : L10n.t("No data", "暂无数据"))
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(Color.primary.opacity(0.45))
             }
         }
     }
@@ -271,13 +282,13 @@ struct ProviderCardView: View {
                 HStack {
                     Text(period.displayName(windowDays: store.cost.windowDays))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.primary)
                     Spacer()
                     Text(usd > 0 || tokens > 0
                         ? "\(QuotaFormat.money(usd)) · \(QuotaFormat.compact(tokens)) tokens"
                         : L10n.t("No data", "暂无数据"))
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.white.opacity(usd > 0 || tokens > 0 ? 0.8 : 0.4))
+                        .foregroundStyle(Color.primary.opacity(usd > 0 || tokens > 0 ? 0.8 : 0.4))
                 }
                 .contentShape(Rectangle())
                 .hoverDetail {
@@ -301,7 +312,7 @@ struct ProviderCardView: View {
             Spacer()
             Text(L10n.t("Updated \(QuotaFormat.age(of: snapshot.fetchedAt))", "更新于 \(QuotaFormat.age(of: snapshot.fetchedAt))"))
                 .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.35))
+                .foregroundStyle(Color.primary.opacity(0.35))
         }
     }
 
@@ -309,10 +320,10 @@ struct ProviderCardView: View {
         Pressable(action: { NSWorkspace.shared.open(url) }) {
             Label(title, systemImage: symbol)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(Color.primary.opacity(0.75))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
+                .background(Capsule().fill(Color.primary.opacity(0.08)))
         }
         .help(url.absoluteString)
     }
@@ -329,10 +340,10 @@ struct ProviderCardView: View {
                 Pressable(action: { store.authorizeClaude() }) {
                     Text(L10n.t("Allow keychain access", "授权钥匙串访问"))
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(.background)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.white))
+                        .background(Capsule().fill(Color.primary))
                 }
             }
         }
@@ -348,6 +359,9 @@ struct ProviderCardView: View {
         ProviderQuickMenus(store: store, id: id)
         if id == .codex {
             CodexAccountsMenu(store: store, accounts: store.codexAccounts)
+        }
+        if id == .claude {
+            ClaudeSessionSyncMenu(model: store.claudeSessions)
         }
         Divider()
         if store.enabled.first != id {
@@ -397,7 +411,7 @@ private struct AccountMosaic: View {
                     let rect = CGRect(
                         x: CGFloat(column) * tile, y: CGFloat(row) * tile,
                         width: tile, height: tile)
-                    context.fill(Path(rect), with: .color(.white.opacity(0.14 + Double(shade) * 0.06)))
+                    context.fill(Path(rect), with: .color(Color.primary.opacity(0.14 + Double(shade) * 0.06)))
                 }
             }
         }
@@ -427,7 +441,7 @@ struct ShareableCard<Content: View>: View {
                 }
                 Text("QuotaBar")
                     .font(Design.wordmark(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(Color.primary.opacity(0.85))
             }
             .padding(.horizontal, 4)
         }

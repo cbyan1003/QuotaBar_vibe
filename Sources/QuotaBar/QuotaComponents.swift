@@ -57,25 +57,27 @@ extension AnyTransition {
     }
 }
 
-/// A tap target that presses like a button but fires in panels that are
-/// never key, where SwiftUI's `Button` does not.
 /// Flat stand-in for a menu card when Liquid Glass cannot be drawn — snapshots
 /// and copied images. The live panel uses `menuGlassCard()`.
 struct MenuCardBackground: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(Color.white.opacity(0.06))
+            .fill(Color.primary.opacity(0.06))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5))
+                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
     }
 }
 
-/// A menu-panel card as its own Liquid Glass lens. A dark wash keeps the type
-/// readable; the clear glass and the bright top edge are what stop it reading
-/// as a flat gray block.
+/// A menu-panel card: a platter on the panel's Liquid Glass, the way Control
+/// Center's modules sit on theirs. The glass is the panel's; a card that was
+/// a second lens needed a dark wash to stay readable, and the wash is what
+/// made the panel read as a black block. The platter is a faint lift — white
+/// on light glass, a touch of white on dark — with a specular top edge, so
+/// it follows the appearance on its own.
 private struct MenuGlassCard: ViewModifier {
     @Environment(\.glassDisabled) private var disabled
+    @Environment(\.colorScheme) private var scheme
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -85,17 +87,17 @@ private struct MenuGlassCard: ViewModifier {
         if disabled {
             content.background(MenuCardBackground())
         } else {
+            let dark = scheme == .dark
             content
-                .background { shape.fill(Color.black.opacity(0.82)) }
-                .glassSurface(radius: 16, clear: true)
+                .background {
+                    shape.fill(dark ? Color.white.opacity(0.07) : Color.white.opacity(0.42))
+                }
                 .overlay {
                     shape.strokeBorder(
                         LinearGradient(
-                            colors: [
-                                Color.white.opacity(0.42),
-                                Color.white.opacity(0.1),
-                                Color.white.opacity(0.04),
-                            ],
+                            colors: dark
+                                ? [Color.white.opacity(0.30), Color.white.opacity(0.06), Color.white.opacity(0.03)]
+                                : [Color.white.opacity(0.95), Color.white.opacity(0.35), Color.black.opacity(0.05)],
                             startPoint: .top,
                             endPoint: .bottom),
                         lineWidth: 0.8)
@@ -109,6 +111,9 @@ extension View {
         modifier(MenuGlassCard())
     }
 }
+
+/// A tap target that presses like a button but fires in panels that are
+/// never key, where SwiftUI's `Button` does not.
 
 struct Pressable<Label: View>: View {
     let action: () -> Void
@@ -184,13 +189,13 @@ struct QuotaRowView: View {
             HStack(spacing: 5) {
                 Text(window.displayName)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.primary)
                     .lineLimit(1)
                     .help(window.note ?? "")
                 if let badge = window.shortLabel, window.scope != nil {
                     Text(badge)
                         .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(Color.primary.opacity(0.45))
                 }
                 if window.inUse {
                     InUseChip()
@@ -199,7 +204,7 @@ struct QuotaRowView: View {
                 if followed, used != nil {
                     Image(systemName: picked ? "circle.inset.filled" : "circle")
                         .font(.system(size: 7, weight: .semibold))
-                        .foregroundStyle(picked ? Color(hex: id.accentHex) : .white.opacity(0.35))
+                        .foregroundStyle(picked ? Color(hex: id.accentHex) : Color.primary.opacity(0.35))
                         .help(picked
                             ? L10n.t("The \(place == .card ? "menu bar and the ring follow" : "dock follows") this limit", "\(place == .card ? "菜单栏和圆环" : "停靠条")按这个额度显示")
                             : L10n.t("The plan's fullest limit, which the \(place == .card ? "menu bar and the ring follow" : "dock follows")", "套餐里用得最满的额度，\(place == .card ? "菜单栏和圆环" : "停靠条")按它显示"))
@@ -223,7 +228,7 @@ struct QuotaRowView: View {
         .padding(.vertical, 4)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.white.opacity(hovered && allowsPick && used != nil ? 0.05 : 0)))
+                .fill(Color.primary.opacity(hovered && allowsPick && used != nil ? 0.05 : 0)))
         .padding(.horizontal, -6)
         .padding(.vertical, -4)
         .contentShape(Rectangle())
@@ -260,7 +265,7 @@ struct QuotaRowView: View {
             if experience.alwaysShowPace, let pace {
                 Text(L10n.t("~\(Int((100 - pace.projectedPercent).rounded()))% left at reset", "预计重置时剩 \(Int((100 - pace.projectedPercent).rounded()))%"))
                     .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.4))
+                    .foregroundStyle(Color.primary.opacity(0.4))
             }
         case nil:
             EmptyView()
@@ -275,7 +280,7 @@ struct QuotaRowView: View {
             if let text {
                 Text(text)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(Color.primary.opacity(0.7))
                     .lineLimit(1)
             }
         }
@@ -321,10 +326,10 @@ struct QuotaRowView: View {
     }
 
     private var figureColor: Color {
-        guard experience.urgencyStyle == .figure, let used else { return .white.opacity(0.6) }
+        guard experience.urgencyStyle == .figure, let used else { return Color.primary.opacity(0.6) }
         if used >= 90 { return Palette.figureRed }
         if used >= 70 { return Palette.figureAmber }
-        return .white
+        return Color.primary
     }
 
     @ViewBuilder
@@ -348,7 +353,7 @@ struct QuotaRowView: View {
         } else {
             Text(window.detail ?? "—")
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(Color.primary.opacity(0.55))
                 .lineLimit(1)
         }
     }
@@ -366,7 +371,7 @@ struct QuotaRowView: View {
             let lapsed = store.states[id]?.staleReading != nil && StaleReading.resetLapsed(resetsAt)
             Text(store.resetText(resetsAt))
                 .font(.system(size: 11))
-                .foregroundStyle(lapsed ? Palette.amber : .white.opacity(0.5))
+                .foregroundStyle(lapsed ? Palette.amber : Color.primary.opacity(0.5))
                 .lineLimit(1)
                 .contentShape(Rectangle())
                 .onTapGesture { store.toggleResetFormat() }
@@ -374,7 +379,7 @@ struct QuotaRowView: View {
         } else if used != nil, let detail = window.detail {
             Text(detail)
                 .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(Color.primary.opacity(0.4))
                 .lineLimit(1)
         }
     }
@@ -417,7 +422,7 @@ extension View {
                     let fraction = mode == .used ? pace.tickFraction : 1 - pace.tickFraction
                     let x = min(max(proxy.size.width * fraction - 1, 0), proxy.size.width - 2)
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(Color.white.opacity(0.85))
+                        .fill(Color.primary.opacity(0.85))
                         .frame(width: 2, height: proxy.size.height + 4)
                         .offset(x: x, y: -2)
                 }
@@ -440,7 +445,7 @@ struct TrendBars: View {
         HStack(alignment: .bottom, spacing: 1.5) {
             ForEach(Array(days.enumerated()), id: \.offset) { index, day in
                 RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(day.tokens > 0 ? accent.opacity(hoveredIndex == index ? 1 : 0.8) : Color.white.opacity(0.12))
+                    .fill(day.tokens > 0 ? accent.opacity(hoveredIndex == index ? 1 : 0.8) : Color.primary.opacity(0.12))
                     .frame(height: day.tokens > 0 ? max(2, height * CGFloat(day.tokens) / CGFloat(peak)) : 2)
                     .onHover { inside in hoveredIndex = inside ? index : (hoveredIndex == index ? nil : hoveredIndex) }
                     .help("\(QuotaFormat.shortDay(day.day))：\(QuotaFormat.compact(day.tokens)) tokens · \(QuotaFormat.money(day.usd))")
@@ -475,24 +480,24 @@ struct ModelBreakdownList: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(Color.primary.opacity(0.85))
             if rows.isEmpty {
                 Text(L10n.t("No data", "暂无数据"))
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(Color.primary.opacity(0.45))
             }
             ForEach(rows, id: \.name) { row in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text(row.name)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 8)
                         Text(QuotaFormat.money(row.usd))
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(Color.primary.opacity(0.85))
                     }
                     HStack {
                         Text("\(Int((row.usd / total * 100).rounded()))%")
@@ -500,10 +505,10 @@ struct ModelBreakdownList: View {
                         Text("\(QuotaFormat.compact(row.tokens)) tokens")
                     }
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(Color.primary.opacity(0.45))
                     GeometryReader { proxy in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.1))
+                            Capsule().fill(Color.primary.opacity(0.1))
                             Capsule().fill(row.color).frame(width: max(2, proxy.size.width * row.usd / total))
                         }
                     }
@@ -535,7 +540,7 @@ struct ModelBreakdownList: View {
             }
         }
         if other.usd > 0 || other.tokens > 0 {
-            rows.append(Row(name: L10n.t("Other", "其他"), usd: other.usd, tokens: other.tokens, color: .white.opacity(0.4)))
+            rows.append(Row(name: L10n.t("Other", "其他"), usd: other.usd, tokens: other.tokens, color: Color.primary.opacity(0.4)))
         }
         return rows
     }
@@ -594,6 +599,7 @@ struct TransientPill: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(Capsule().fill(Color(white: 0.13)))
+        // Always a dark capsule, in either appearance, so its edge stays white.
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
         .transition(.scale(scale: 0.85).combined(with: .opacity))
     }
@@ -606,7 +612,7 @@ struct TransientPill: View {
 struct CountUpMoney: View {
     let usd: Double
     var font: Font = .system(size: 26, weight: .semibold, design: .monospaced)
-    var color: Color = .white
+    var color: Color = Color.primary
     var compact = false
 
     @State private var from: Double = 0
@@ -722,11 +728,11 @@ struct StaleReadingNote: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(StaleReading.note(fetchedAt: fetchedAt))
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(Color.primary.opacity(0.7))
                 if !reason.isEmpty {
                     Text(reason)
                         .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(Color.primary.opacity(0.45))
                         .lineLimit(lines)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -765,7 +771,7 @@ struct BreathingDot: View {
                 }
             } else {
                 Circle()
-                    .fill(active ? color : Color.white.opacity(0.25))
+                    .fill(active ? color : Color.primary.opacity(0.25))
                     .frame(width: 6, height: 6)
             }
         }

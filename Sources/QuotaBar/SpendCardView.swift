@@ -27,13 +27,13 @@ struct SpendCardView: View {
                     ProgressView().controlSize(.mini)
                     Text(L10n.t("Reading local session logs…", "正在读取本地会话日志…"))
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(Color.primary.opacity(0.55))
                 }
                 .frame(maxWidth: .infinity, minHeight: 90)
             } else if slices.isEmpty {
                 Text(L10n.t("Nothing logged in this period.", "这段时间没有记录。"))
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(Color.primary.opacity(0.45))
                     .frame(maxWidth: .infinity, minHeight: 90)
             } else {
                 HStack(spacing: 16) {
@@ -63,10 +63,10 @@ struct SpendCardView: View {
             if forExport {
                 Text(metric.displayName)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.primary)
                 Text(" · \(period.displayName(windowDays: store.cost.windowDays))")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(Color.primary.opacity(0.5))
             } else {
                 MetricPicker(store: store, metric: metric)
             }
@@ -102,12 +102,12 @@ struct SpendCardView: View {
             ForEach(SpendPeriod.allCases) { option in
                 Text(option.displayName(windowDays: store.cost.windowDays))
                     .font(.system(size: 11, weight: option == period ? .semibold : .medium))
-                    .foregroundStyle(option == period ? .white : .white.opacity(0.5))
+                    .foregroundStyle(option == period ? Color.primary : Color.primary.opacity(0.5))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.white.opacity(option == period ? 0.13 : 0)))
+                            .fill(Color.primary.opacity(option == period ? 0.13 : 0)))
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(Motion.animation(Motion.spring)) { period = option }
@@ -115,7 +115,7 @@ struct SpendCardView: View {
             }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.06)))
     }
 
     // MARK: Data
@@ -193,14 +193,14 @@ struct SpendCardView: View {
                 } else {
                     Text(centre.value)
                         .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.primary)
                         .minimumScaleFactor(0.6)
                         .lineLimit(1)
                         .contentTransition(.numericText())
                 }
                 Text(centre.unit)
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(Color.primary.opacity(0.45))
             }
             .frame(width: 60)
             .help(centre.exact + (spend.containsEstimates ? L10n.t(" · includes estimates", " · 含估算") : ""))
@@ -216,12 +216,12 @@ struct SpendCardView: View {
                     Circle().fill(Color(hex: slice.source.accentHex)).frame(width: 7, height: 7)
                     Text(slice.source.displayName)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.primary)
                         .lineLimit(1)
                     Spacer(minLength: 6)
                     Text(slice.label)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(Color.primary.opacity(0.8))
                         .lineLimit(1)
                 }
                 .contentShape(Rectangle())
@@ -288,17 +288,17 @@ private struct MetricPicker: View {
         HStack(spacing: 5) {
             Text(metric.displayName)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.primary)
             Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.white.opacity(0.5))
+                .foregroundStyle(Color.primary.opacity(0.5))
                 .rotationEffect(.degrees(open ? 180 : 0))
         }
         .padding(.horizontal, 8)
         .frame(height: SpendHeader.row)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.white.opacity(hovered || open ? 0.10 : 0)))
+                .fill(Color.primary.opacity(hovered || open ? 0.10 : 0)))
         .padding(.leading, -8)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -311,12 +311,12 @@ private struct MetricPicker: View {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.primary)
                             .opacity(option == metric ? 1 : 0)
                             .frame(width: 12)
                         Text(option.displayName)
                             .font(.system(size: 12, weight: option == metric ? .semibold : .regular))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.primary)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 10)
@@ -349,7 +349,7 @@ private struct InfoButton: View {
             .popover(isPresented: $open, arrowEdge: .bottom) {
                 Text(text)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(Color.primary.opacity(0.85))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(12)
                     .frame(width: 240, alignment: .leading)

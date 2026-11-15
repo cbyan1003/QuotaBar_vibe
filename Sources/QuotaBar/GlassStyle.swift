@@ -14,8 +14,9 @@ import QuotaCore
 ///
 /// Scope is deliberate. The edge dock and its callout, the notch island and
 /// the desktop widget stay on flat dark surfaces: glass there was tried, and
-/// over a light window the numbers disappeared. The menu panel does use
-/// Liquid Glass, with a dark wash under it so the figures stay on a dark field.
+/// over a light window the numbers disappeared. The menu panel is one pane of
+/// Liquid Glass that follows the system appearance, with a wash thick enough
+/// to keep the figures readable and the cards as platters on it, not lenses.
 /// A settings window is always over the desktop *and* always in front, so its
 /// cards are glass too.
 // `Glass` is in the macOS 26 SDK. QuotaBar compiles in Swift 5 language mode,

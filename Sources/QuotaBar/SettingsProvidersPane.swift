@@ -404,6 +404,10 @@ private struct CredentialEditor: View {
                 relayFields
             }
 
+            if id == .claude {
+                ClaudeSessionSyncSettings(model: store.claudeSessions)
+            }
+
             SettingRow(L10n.t("How to sign in", "如何登录")) {
                 VStack(alignment: .leading, spacing: Design.space2) {
                     Text(id.credentialHint ?? id.setupHint)
@@ -568,4 +572,211 @@ private struct CredentialEditor: View {
         testPhase = .idle
     }
 
+}
+
+/// After a CC Switch change: make two Claude Desktop session lists — two
+/// accounts, or the official app and the third-party data folder — hold the
+/// same SSH sessions, for a Host from `~/.ssh/config`. Both directions in one
+/// pass, so switching back needs the same button. The chat body is not copied.
+/// The picks are shared with the menu panel's sync row.
+private struct ClaudeSessionSyncSettings: View {
+    @ObservedObject var model: ClaudeSessionSyncModel
+
+    @State private var lists: [ClaudeSessionSync.SessionList] = []
+    @State private var first = ""
+    @State private var second = ""
+    @State private var hosts: [String] = []
+    @State private var host = ClaudeSessionSync.allHosts
+    @State private var report: String?
+    @State private var pending: ClaudeSessionSync.Report?
+    @State private var working = false
+
+    private var firstURL: URL? { lists.first { $0.id == first }?.url }
+    private var secondURL: URL? { lists.first { $0.id == second }?.url }
+    private var pairReady: Bool { firstURL != nil && secondURL != nil && first != second }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.space2) {
+            if lists.isEmpty {
+                SettingRow(L10n.t("Session lists", "会话列表")) {
+                    Text(L10n.t(
+                        "No Claude Desktop session list was found on this Mac.",
+                        "这台 Mac 上没有找到 Claude Desktop 的会话列表。"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, Design.rowLabelInset + 2)
+                }
+            } else {
+                SettingRow(L10n.t("Session list A", "会话列表 A")) {
+                    listPicker(selection: first) { picked in
+                        first = picked
+                        UserDefaults.standard.set(picked, forKey: ClaudeSessionPair.firstKey)
+                        pairChanged()
+                    }
+                }
+                SettingRow(L10n.t("Session list B", "会话列表 B")) {
+                    listPicker(selection: second) { picked in
+                        second = picked
+                        UserDefaults.standard.set(picked, forKey: ClaudeSessionPair.secondKey)
+                        pairChanged()
+                    }
+                }
+            }
+            SettingRow(L10n.t("Session server", "会话服务器")) {
+                GlassPopUp(options: hostOptions, selection: host) { picked in
+                    host = picked
+                    UserDefaults.standard.set(picked, forKey: ClaudeSessionSyncModel.hostKey)
+                    pending = nil
+                    report = nil
+                    Task { await model.refresh() }
+                }
+            }
+            HStack(spacing: Design.space2) {
+                Spacer().frame(width: Design.labelColumn + Design.space3 - Design.space2)
+                Button(L10n.t("Rescan", "重新扫描"), action: load)
+                    .glassAction()
+                    .disabled(working)
+                Button(L10n.t("Preview sync", "预览同步"), action: preview)
+                    .glassAction()
+                    .disabled(working || host.isEmpty || !pairReady)
+                Button(L10n.t("Sync sessions", "同步会话"), action: apply)
+                    .glassAction(prominent: true)
+                    .disabled(working || pending == nil || ((pending?.created ?? 0) + (pending?.updated ?? 0) == 0))
+                Spacer(minLength: 0)
+            }
+            Text(L10n.t(
+                "After switching accounts with CC Switch, quit Claude Desktop with Command-Q, then sync here or from the Claude card in the menu panel. Pick a Host from ~/.ssh/config, this Mac, or all of them. The two lists fill each other in, so switching back needs one more sync. A newly signed-in account appears only after it has opened Code in Claude Desktop once. Only session entries are copied; the chat, the accounts and CC Switch are not touched.",
+                "用 CC Switch 切到另一个账号后，先用 Command-Q 完全退出 Claude Desktop，再在这里或菜单栏面板的 Claude 卡片上同步。服务器从本机 ~/.ssh/config 的 Host 里选，也可以选本机或全部。两份会话列表会互相补齐，切回来时再同步一次就行。新登录的账号要先在 Claude Desktop 里打开一次 Code，才会出现在列表里。只补会话入口，不复制聊天内容，也不改账号和 CC Switch。"))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, Design.labelColumn + Design.space3)
+            if let report {
+                Text(report)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, Design.labelColumn + Design.space3)
+            }
+        }
+        .onAppear(perform: load)
+    }
+
+    private var hostOptions: [(value: String, label: String)] {
+        ClaudeSessionPair.pickerOptions(hosts).map { (value: $0, label: ClaudeSessionPair.hostName($0)) }
+    }
+
+    private func listPicker(selection: String, onSelect: @escaping (String) -> Void) -> some View {
+        GlassPopUp(
+            options: lists.map { (value: $0.id, label: label($0)) },
+            selection: selection,
+            onSelect: onSelect)
+    }
+
+    /// "官方 · abcd1234 · 当前登录 · 12 条（host-a 8 · 本机 4） · 最近 3/15".
+    /// The folder names are account ids; which one is signed in, the counts and
+    /// the last day used are what tell two accounts apart. An account with two
+    /// lists also shows the organization.
+    private func label(_ list: ClaudeSessionSync.SessionList) -> String {
+        var id = String(list.account.prefix(8))
+        if lists.contains(where: { $0.account == list.account && $0.id != list.id }) {
+            id += "/" + list.organization.prefix(8)
+        }
+        var parts = [
+            list.thirdParty ? L10n.t("Third-party", "第三方") : L10n.t("Official", "官方"),
+            id,
+        ]
+        if list.signedIn { parts.append(L10n.t("signed in", "当前登录")) }
+        let split = ClaudeSessionPair.places(in: lists)
+            .map { "\(ClaudeSessionPair.placeName($0)) \(list.hosts[$0] ?? 0)" }
+            .joined(separator: " · ")
+        parts.append(split.isEmpty
+            ? L10n.t("\(list.entries) sessions", "\(list.entries) 条")
+            : L10n.t("\(list.entries) sessions (\(split))", "\(list.entries) 条（\(split)）"))
+        if let last = list.lastActivity {
+            parts.append(L10n.t("last \(QuotaFormat.shortDay(last))", "最近 \(QuotaFormat.shortDay(last))"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func load() {
+        lists = ClaudeSessionPair.visible(ClaudeSessionSync.sessionLists())
+        let pair = ClaudeSessionPair.resolve(lists)
+        first = pair.first?.id ?? ""
+        second = pair.second?.id ?? ""
+        loadHosts()
+        pending = nil
+        report = lists.count == 1
+            ? L10n.t(
+                "Only one session list was found. Sign in to the other account in Claude Desktop and open Code once, then rescan.",
+                "只找到一份会话列表。先在 Claude Desktop 里登录另一个账号并打开一次 Code，再重新扫描。")
+            : nil
+    }
+
+    private func loadHosts() {
+        hosts = ClaudeSessionSync.pickerHosts()
+        let saved = UserDefaults.standard.string(forKey: ClaudeSessionSyncModel.hostKey) ?? ClaudeSessionSync.allHosts
+        host = ClaudeSessionPair.resolvedHost(saved, in: hosts)
+    }
+
+    private func pairChanged() {
+        pending = nil
+        report = first == second
+            ? L10n.t("Pick two different session lists.", "请选两份不同的会话列表。")
+            : nil
+        loadHosts()
+        Task { await model.refresh() }
+    }
+
+    private func preview() {
+        working = true
+        defer { working = false }
+        do {
+            let next = try ClaudeSessionSync.preview(
+                host: host, first: firstURL, second: secondURL, sshConfig: SSHConfig.defaultConfig)
+            pending = next
+            report = summary(next, wrote: false)
+        } catch ClaudeSessionSync.Failure.noFolders {
+            pending = nil
+            report = L10n.t(
+                "Claude Desktop session folders were not found.",
+                "没有找到 Claude Desktop 的会话目录。")
+        } catch ClaudeSessionSync.Failure.sameFolder {
+            pending = nil
+            report = L10n.t("Pick two different session lists.", "请选两份不同的会话列表。")
+        } catch {
+            pending = nil
+            report = L10n.t("A session entry could not be read. Nothing was written.", "有一条会话读不出来，没有写入。")
+        }
+    }
+
+    private func apply() {
+        working = true
+        defer { working = false }
+        do {
+            let next = try ClaudeSessionSync.apply(
+                host: host, first: firstURL, second: secondURL, sshConfig: SSHConfig.defaultConfig)
+            pending = nil
+            report = summary(next, wrote: !next.claudeRunning)
+            if !next.claudeRunning { lists = ClaudeSessionPair.visible(ClaudeSessionSync.sessionLists()) }
+            Task { await model.refresh() }
+        } catch {
+            report = L10n.t("Nothing was written.", "没有写入。")
+        }
+    }
+
+    private func summary(_ report: ClaudeSessionSync.Report, wrote: Bool) -> String {
+        if report.claudeRunning {
+            return L10n.t(
+                "Quit Claude Desktop with Command-Q first. Nothing was written.",
+                "请先用 Command-Q 完全退出 Claude Desktop。没有写入。")
+        }
+        let counts = ClaudeSessionPair.hostName(report.host) + L10n.t(
+            ": \(report.created) to add, \(report.updated) pointers to update, \(report.conflicts) left as conflicts.",
+            "：新增 \(report.created)，更新指针 \(report.updated)，冲突保留 \(report.conflicts)。")
+        if wrote {
+            return counts + L10n.t(" Written. Reopen Claude Desktop.", " 已写入。重新打开 Claude Desktop。")
+        }
+        return counts
+    }
 }

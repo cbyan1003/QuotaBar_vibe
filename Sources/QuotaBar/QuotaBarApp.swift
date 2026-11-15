@@ -257,6 +257,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
+        if arguments.contains("--panel-preview") {
+            // `translucent` shows the thinner wash; `dark` / `light` pin the
+            // appearance instead of following the system.
+            if arguments.contains("dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+            if arguments.contains("light") { NSApp.appearance = NSAppearance(named: .aqua) }
+            Snapshot.panelPreview(translucent: arguments.contains("translucent"))
+            return
+        }
         if let index = arguments.firstIndex(of: "--settings-window") {
             // `--settings-window status` opens straight to a section;
             // `--settings-window providers codex` also opens that provider's row.

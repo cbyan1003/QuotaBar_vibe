@@ -158,8 +158,12 @@ final class MenuPanelController {
 
     // MARK: Dismissal and keys
 
+    /// `--panel-preview` only: stay open through clicks elsewhere.
+    var pinned = false
+
     private func installMonitors() {
         removeMonitors()
+        guard !pinned else { return }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
             Task { @MainActor in MenuPanelController.shared.close() }
         }
@@ -278,51 +282,71 @@ private struct PanelHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// The menu panel's shell. Clear Liquid Glass, with only a light dark wash so
-/// the blur still shows. The clip is what rounds the window: the glass shape
-/// alone does not mask the scroll view. Snapshots keep the flat fill.
+/// The menu panel's shell: one pane of Liquid Glass that follows the system
+/// appearance — light glass by day, dark by night — with the cards as
+/// platters on it (`menuGlassCard`).
+///
+/// The wash over the glass is what keeps the figures readable over a busy
+/// wallpaper. "Translucent" trades some of it away: clear glass and a thinner
+/// wash, so more of the desktop comes through. The clip is what rounds the
+/// window: the glass shape alone does not mask the scroll view. Snapshots
+/// keep a flat fill (see `glassDisabled`).
 private struct MenuPanelChrome: ViewModifier {
     @Environment(\.glassDisabled) private var disabled
+    @Environment(\.colorScheme) private var scheme
     var translucent: Bool
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: MenuPanelController.cornerRadius, style: .continuous)
+        let dark = scheme == .dark
         if disabled {
             content
                 .background {
-                    if translucent {
-                        shape.fill(.ultraThinMaterial).overlay(shape.fill(Color.black.opacity(0.55)))
-                    } else {
-                        shape.fill(
-                            LinearGradient(
-                                colors: [Color(hex: "1A1B1F"), Color(hex: "0E0F12")],
-                                startPoint: .top,
-                                endPoint: .bottom))
-                    }
+                    shape.fill(
+                        LinearGradient(
+                            colors: dark
+                                ? [Color(hex: "1A1B1F"), Color(hex: "0E0F12")]
+                                : [Color(hex: "F7F7F8"), Color(hex: "ECECEE")],
+                            startPoint: .top,
+                            endPoint: .bottom))
                 }
-                .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5))
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
                 .clipShape(shape)
         } else {
-            // Panel glass is a layer behind the cards. The cards carry their
-            // own glass; wrapping them in this one flattens it.
             content
                 .background {
                     ZStack {
-                        shape.fill(Color.black.opacity(translucent ? 0.78 : 0.86))
                         Color.clear
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .glassSurface(radius: MenuPanelController.cornerRadius, clear: true)
+                            .glassSurface(radius: MenuPanelController.cornerRadius, clear: translucent)
+                        shape.fill(wash(dark: dark))
                     }
                     .allowsHitTesting(false)
                 }
                 .overlay {
+                    // The specular rim: bright where the light catches the
+                    // top edge, fading out down the sides.
                     shape.strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.38), Color.white.opacity(0.06)],
+                            colors: dark
+                                ? [Color.white.opacity(0.32), Color.white.opacity(0.05)]
+                                : [Color.white.opacity(0.9), Color.black.opacity(0.06)],
                             startPoint: .top,
                             endPoint: .bottom),
                         lineWidth: 0.75)
                 }
+                .clipShape(shape)
+        }
+    }
+
+    private func wash(dark: Bool) -> Color {
+        switch (dark, translucent) {
+        // Default is thick enough that text in the window behind does not
+        // read through the cards — the complaint the first glass pass drew.
+        case (true, false): Color.black.opacity(0.55)
+        case (true, true): Color.black.opacity(0.25)
+        case (false, false): Color.white.opacity(0.55)
+        case (false, true): Color.white.opacity(0.22)
         }
     }
 }
@@ -392,7 +416,8 @@ struct MenuPanelView: View {
             }
         }
         .animation(Motion.animation(Motion.spring), value: store.copiedNotice)
-        .environment(\.colorScheme, .dark)
+        // No forced scheme: the panel follows the system appearance, light by
+        // day and dark by night. Snapshots and copied images pin dark themselves.
         .honoursReducedMotion()
     }
 
@@ -430,7 +455,6 @@ struct MenuPanelView: View {
                     }
                 }
                 .padding(10)
-                .glassGroup(spacing: 4)
                 .onPreferenceChange(CardHeightsKey.self) { cardHeights = $0 }
                 .onChange(of: holdingCard) { _, holding in
                     if !holding { finishReorder() }
@@ -528,14 +552,14 @@ struct MenuPanelView: View {
         VStack(spacing: 8) {
             Text(L10n.t("No providers are on.", "还没有开启服务商。"))
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(Color.primary.opacity(0.7))
             Pressable(action: { MenuPanelController.shared.close(); SettingsWindow.open() }) {
                 Text(L10n.t("Choose providers", "选择服务商"))
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(.background)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.white))
+                    .background(Capsule().fill(Color.primary))
             }
         }
         .frame(maxWidth: .infinity, minHeight: 120)
@@ -551,24 +575,24 @@ private struct WelcomeCard: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 15))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(Color.primary.opacity(0.7))
             VStack(alignment: .leading, spacing: 5) {
                 Text(L10n.t("Welcome to QuotaBar", "欢迎使用 QuotaBar"))
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.primary)
                 Text(L10n.t(
                     "We turned on the \(store.enabled.count) providers signed in on this Mac. Add or hide providers any time.",
                     "已按本机的登录情况开启 \(store.enabled.count) 个服务商，随时可以在设置里增减。"))
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(Color.primary.opacity(0.6))
                     .fixedSize(horizontal: false, vertical: true)
                 Pressable(action: { MenuPanelController.shared.close(); SettingsWindow.open() }) {
                     Text(L10n.t("Open Settings", "打开设置"))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.primary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                        .background(Capsule().fill(Color.primary.opacity(0.12)))
                 }
                 .padding(.top, 2)
             }
@@ -609,7 +633,7 @@ private struct UpdateBanner: View {
                 .foregroundStyle(Palette.live)
             Text(title)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.primary)
             Spacer()
             Pressable(action: perform) {
                 Text(action)
@@ -621,7 +645,7 @@ private struct UpdateBanner: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.07)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.07)))
     }
 }
 
@@ -636,17 +660,17 @@ private struct PanelFooter: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5)
+            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
             HStack(spacing: 8) {
                 BreathingDot(active: store.failingProviders.isEmpty, color: store.failingProviders.isEmpty ? Palette.live : Palette.amber, pulse: store.tick)
                 // One line: the version, then when the next automatic refresh is.
                 HStack(spacing: 5) {
                     Text(version)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(Color.primary.opacity(0.7))
                     Text("·")
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.3))
+                        .foregroundStyle(Color.primary.opacity(0.3))
                     refreshLine
                 }
                 .lineLimit(1)
@@ -662,7 +686,9 @@ private struct PanelFooter: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
-        .background(Color(white: 0.06))
+        // A faint band on the glass rather than an opaque strip, so the
+        // footer reads as part of the same pane in either appearance.
+        .background(Color.primary.opacity(0.035))
     }
 
     /// Refreshes everything — every provider, the status pages and the logs
@@ -688,7 +714,7 @@ private struct PanelFooter: View {
             Text(store.isForceRefreshing ? L10n.t("Refreshing…", "正在刷新…") : refreshStatus(now: context.date))
                 .font(.system(size: 11))
                 .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(Color.primary.opacity(0.45))
                 .help(refreshHelp)
         }
     }
@@ -728,7 +754,7 @@ private struct OptionsMenuButton: NSViewRepresentable {
     func makeNSView(context: Context) -> NSButton {
         let button = NSButton(image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: L10n.t("Options", "选项")) ?? NSImage(), target: context.coordinator, action: #selector(Coordinator.show(_:)))
         button.isBordered = false
-        button.contentTintColor = NSColor.white.withAlphaComponent(0.6)
+        button.contentTintColor = .secondaryLabelColor
         button.toolTip = L10n.t("Options", "选项")
         return button
     }
@@ -801,6 +827,7 @@ final class ClosureTarget: NSObject {
 struct HiddenProvidersNote: View {
     @ObservedObject var store: UsageStore
     let hidden: [ProviderID]
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 6) {
@@ -810,9 +837,10 @@ struct HiddenProvidersNote: View {
                 .font(.system(size: 11))
             HStack(spacing: -3) {
                 ForEach(hidden.prefix(6)) { id in
-                    ProviderGlyph(id: id, size: 12, tint: .white.opacity(0.7))
+                    ProviderGlyph(id: id, size: 12, tint: scheme == .dark ? .white.opacity(0.7) : nil)
+                        .opacity(scheme == .dark ? 1 : 0.7)
                         .frame(width: 16, height: 16)
-                        .background(Circle().fill(Color.white.opacity(0.08)))
+                        .background(Circle().fill(Color.primary.opacity(0.08)))
                 }
             }
             Spacer(minLength: 4)
@@ -835,7 +863,7 @@ struct HiddenProvidersNote: View {
             .menuIndicator(.hidden)
             .fixedSize()
         }
-        .foregroundStyle(.white.opacity(0.5))
+        .foregroundStyle(Color.primary.opacity(0.5))
         .padding(.horizontal, 6)
         .padding(.top, 2)
     }

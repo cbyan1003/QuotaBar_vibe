@@ -175,6 +175,9 @@ final class UsageStore: ObservableObject {
     let config = ConfigStore.shared
     /// The Codex accounts kept besides the one the CLI is signed in as (issue #6).
     let codexAccounts = CodexAccountsModel()
+    /// Claude Desktop's SSH session entries, kept in step between the official
+    /// app and the third-party one.
+    let claudeSessions = ClaudeSessionSyncModel()
     /// What the last Codex account switch or save said, for Settings.
     @Published var codexSwitchNotice: String?
     /// Quota Run: the personal records every reading feeds, and the upload

@@ -166,7 +166,29 @@ enum Snapshot {
                 ])),
                 "acct-old": .init(snapshot: nil, error: CodexAccountError.signInAgain(email: "spare@example.com").localizedDescription),
             ])
+        // `--panel-preview live-sync` reads the real session folders instead
+        // (read-only until Sync is pressed), to check the loading path.
+        if !CommandLine.arguments.contains("live-sync") {
+            store.claudeSessions.seedForPreview(host: "host-a", created: 2, updated: 1, conflicts: 0)
+        }
         return store
+    }
+
+    /// The controller holds its store weakly; the preview's has to live somewhere.
+    private static var panelPreviewStore: UsageStore?
+
+    /// The live menu panel over the sample data, for judging its Liquid Glass,
+    /// which `--snapshot` cannot show (it renders glass flat). Nothing real is
+    /// read: no credentials, no Keychain.
+    static func panelPreview(translucent: Bool) {
+        let store = makeStore(selected: nil)
+        store.experience.welcomeDismissed = true
+        store.experience.panelTranslucent = translucent
+        store.experience.expandedCards = [ProviderID.claude.rawValue]
+        panelPreviewStore = store
+        MenuPanelController.shared.configure(store: store)
+        MenuPanelController.shared.pinned = true
+        MenuPanelController.shared.open(from: nil)
     }
 
     /// The island, off-screen: the collapsed strip with its glow at rest and

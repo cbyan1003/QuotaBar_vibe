@@ -493,11 +493,11 @@ struct CalloutButton: View {
 
     var body: some View {
         glyph
-            .foregroundStyle(.white.opacity(hovering ? 0.92 : 0.5))
+            .foregroundStyle(Color.primary.opacity(hovering ? 0.92 : 0.5))
             .frame(width: box, height: box)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.white.opacity(hovering ? 0.10 : 0)))
+                    .fill(Color.primary.opacity(hovering ? 0.10 : 0)))
             .scaleEffect(pressed ? 0.88 : 1)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }

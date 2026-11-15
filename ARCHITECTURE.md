@@ -388,7 +388,12 @@ the licence requires the font to travel with its text.
 
 Spacing, radii and surfaces come from `Design` in `DesignTokens.swift`. Radius
 tiers are deliberate (tile / card / panel); do not flatten them. Cards use a
-fill **or** a border, never both, and no gradients or glassmorphism.
+fill **or** a border, never both, and no gradients or glassmorphism — with one
+exception: the menu panel is a single pane of Liquid Glass that follows the
+system appearance, its cards platters with a specular rim
+(`MenuPanelChrome`, `menuGlassCard`). Its colours are `Color.primary`
+derivatives, not fixed white. `--panel-preview [dark|light] [translucent]`
+opens it live over sample data — snapshots render glass flat.
 
 The accent is a neutral graphite **and inverts between appearances**
 (`QuotaTheme.accentHex` / `accentDarkHex`): a dark selection block sinks into a

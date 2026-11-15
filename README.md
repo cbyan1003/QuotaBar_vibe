@@ -27,6 +27,8 @@ The menu-bar icon stays up. Click it for the quota panel. A Dock icon appears on
 
 The panel lists the providers you turn on. Each card shows the plan, the remaining quota, and when that window resets. Codex cards also list every account saved in QuotaBar. A row shows, in order, how long until the quota resets, how much is left, and how many banked resets remain. Switching an account rewrites the Codex CLI sign-in. Sessions that are already running keep the old account until they are restarted.
 
+When expanded, the Claude card has Session sync. It makes two Claude Desktop session lists (two accounts, or the official app and the third-party one) fill each other in, so switching accounts with CC Switch does not lose sessions. Pick the two lists in Settings, on the Claude row; pick a Host from `~/.ssh/config`, this Mac, or all of them. Only session entries are copied, not the chat, the accounts or the relay. Quit Claude Desktop with ⌘Q first. A session changed on both sides is left as it is and reported as a conflict.
+
 Codex and Claude can each store a relay address and key in Settings. QuotaBar asks that station for the remaining balance and shows it on the card. It does not change which account the CLI is using.
 
 ## Usage
