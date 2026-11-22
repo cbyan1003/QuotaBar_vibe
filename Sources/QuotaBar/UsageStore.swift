@@ -309,7 +309,7 @@ final class UsageStore: ObservableObject {
     /// enabled. Switching provider in the panel therefore switches what the
     /// menu bar is telling you about.
     var meterReading: MeterReading {
-        let sources: [ProviderID] = selected.map { [$0] } ?? enabled
+        let sources: [ProviderID] = selected.map { [$0] } ?? menuBarProviders
         var reading = MeterReading.across(sources.compactMap { states[$0]?.snapshot })
         // One provider on show: its single figure is the window the owner
         // picked for it, here as everywhere else.
@@ -896,6 +896,8 @@ final class UsageStore: ObservableObject {
     }
     var dockProviders: [ProviderID] { surfaceProviders(.dock, pin: dockPin) }
     var panelProviders: [ProviderID] { experience.visible(enabled, on: .panel) }
+    /// What the menu-bar item stands for when no provider is picked for it.
+    var menuBarProviders: [ProviderID] { experience.visible(enabled, on: .menuBar) }
 
     private func surfaceProviders(_ surface: DisplaySurface, pin: ProviderID?) -> [ProviderID] {
         if let pin, enabled.contains(pin) { return [pin] }
@@ -910,7 +912,7 @@ final class UsageStore: ObservableObject {
         case .dock: dockRevision &+= 1
         case .island: islandRevision &+= 1
         case .desktop: widgetRevision &+= 1
-        case .panel: break
+        case .panel, .menuBar: break
         }
     }
 

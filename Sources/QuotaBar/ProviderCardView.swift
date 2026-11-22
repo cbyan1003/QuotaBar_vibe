@@ -565,6 +565,7 @@ struct ProviderQuickMenus: View {
     private func placeName(_ surface: DisplaySurface) -> String {
         switch surface {
         case .panel: L10n.t("Panel", "下拉面板")
+        case .menuBar: L10n.t("Menu Bar", "菜单栏")
         case .dock: L10n.t("Dock (screen edge)", "停靠条（屏幕边缘）")
         case .island: L10n.t("Notch Island", "刘海岛")
         case .desktop: L10n.t("Desktop Cards", "桌面卡片")

@@ -215,11 +215,13 @@ final class StatusItemCoordinator: NSObject {
         return reading
     }
 
-    /// The focused provider, or the first three enabled, with figures in
-    /// the used-or-left mode.
+    /// The focused provider, or every provider the menu bar shows, with
+    /// figures in the used-or-left mode. It was the first three enabled, so a
+    /// fourth (Antigravity, often) never reached the menu bar at all; now a
+    /// provider leaves it by being hidden there (Show In → Menu Bar).
     private static func stripItems(_ store: UsageStore) -> [(id: ProviderID, percent: Double?)] {
         guard store.menuBarIconMode == .text else { return [] }
-        let ids = store.selected.map { [$0] } ?? Array(store.enabled.prefix(3))
+        let ids = store.selected.map { [$0] } ?? store.menuBarProviders
         return ids.map { id in (id: id, percent: store.headlinePercent(for: id).map { store.meterMode.shownPercent(fromUsed: $0) }) }
     }
 
@@ -267,8 +269,13 @@ final class StatusItemCoordinator: NSObject {
     /// the icon would show for it; the current choice is ticked.
     private func providerMenu(store: UsageStore) -> NSMenu {
         let menu = NSMenu()
+        // Automatic reads only what the menu bar shows, so it names the
+        // fullest of those; the notifications' `hottestProvider` reads all.
+        let hottest = store.menuBarProviders.max {
+            (store.headlinePercent(for: $0) ?? -1) < (store.headlinePercent(for: $1) ?? -1)
+        }
         let automatic = add(menu, L10n.t("Automatic (fullest limit)", "自动（用得最满的额度）"),
-                            detail: store.hottestProvider?.id.displayName) { [store] in store.selected = nil }
+                            detail: hottest?.displayName) { [store] in store.selected = nil }
         automatic.state = store.selected == nil ? .on : .off
         menu.addItem(.separator())
         for id in store.enabled {

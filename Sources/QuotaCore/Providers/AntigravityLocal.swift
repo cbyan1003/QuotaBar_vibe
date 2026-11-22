@@ -15,12 +15,13 @@ import Foundation
 /// every model on its own and no weekly figure at all.
 ///
 /// It is found by its command line: the `language_server` inside
-/// `Antigravity.app`, with the `--csrf_token` it checks on every call. Its
+/// `Antigravity.app`, with the CSRF token it checks on every call — a
+/// `--csrf_token` flag up to 2.14, an environment variable by 2.34. Its
 /// ports are whatever was free at launch, so `lsof` names them; one speaks
 /// HTTPS with a certificate of its own, one plain HTTP, and both answer the
 /// same. The IDE ships the same binary but answers the quota summary with
 /// 404, so only the app's servers are asked. Measured against Antigravity
-/// 2.14.0, 2026-09-16.
+/// 2.14.0 on 2026-09-16 and 2.34.0 on 2026-11-22.
 enum AntigravityLocal {
     struct Server: Equatable {
         let pid: Int32
@@ -47,7 +48,16 @@ enum AntigravityLocal {
     static func read() async -> Reading {
         let list = await Task.detached { ToolRunner.run("/bin/ps", ["-ax", "-o", "pid=,command="], timeout: 5) }.value
         let text = list.map { String(decoding: $0.output, as: UTF8.self) } ?? ""
-        let servers = servers(inProcessList: text)
+        var servers = servers(inProcessList: text)
+        // Antigravity 2.34 passes the token in the server's environment
+        // instead (see `servers`). Only those servers' environments are read:
+        // `ps -E` for every process would read every secret in every shell.
+        for pid in unlabelledServers(inProcessList: text) {
+            let own = await Task.detached {
+                ToolRunner.run("/bin/ps", ["-E", "-p", String(pid), "-o", "pid=,command="], timeout: 5)
+            }.value
+            servers += Self.servers(inProcessList: own.map { String(decoding: $0.output, as: UTF8.self) } ?? "")
+        }
         guard !servers.isEmpty || isAppRunning(inProcessList: text) else { return .notRunning }
         for server in servers {
             let lsof = await Task.detached {
@@ -70,16 +80,46 @@ enum AntigravityLocal {
 
     // MARK: Finding it
 
-    /// The app's language servers in `ps -ax -o pid=,command=` output.
+    /// What Antigravity 2.34 calls the token in the server's environment.
+    static let tokenVariable = "ANTIGRAVITY_SERVER_CSRF_TOKEN"
+
+    /// The app's language servers in `ps -o pid=,command=` output, with
+    /// their tokens.
+    ///
+    /// Up to 2.14 the token was a `--csrf_token` flag. By 2.34 the server is
+    /// started without it and reads it from its environment instead, which
+    /// `ps -E` appends to the line; the flag is checked first, so either
+    /// kind of line is read.
     static func servers(inProcessList text: String) -> [Server] {
-        text.split(separator: "\n").compactMap { raw in
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            guard line.contains("/Antigravity.app/"), line.contains("/language_server"),
-                  let space = line.firstIndex(of: " "), let pid = Int32(line[..<space]),
-                  let token = flag("--csrf_token", in: line), !token.isEmpty
+        appServers(inProcessList: text).compactMap { pid, line in
+            guard let token = flag("--csrf_token", in: line) ?? environment(tokenVariable, in: line),
+                  !token.isEmpty
             else { return nil }
             return Server(pid: pid, csrfToken: token)
         }
+    }
+
+    /// The app's servers whose line carries no token: on 2.34, every one.
+    static func unlabelledServers(inProcessList text: String) -> [Int32] {
+        let labelled = Set(servers(inProcessList: text).map(\.pid))
+        return appServers(inProcessList: text).map(\.pid).filter { !labelled.contains($0) }
+    }
+
+    private static func appServers(inProcessList text: String) -> [(pid: Int32, line: String)] {
+        text.split(separator: "\n").compactMap { raw in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.contains("/Antigravity.app/"), line.contains("/language_server"),
+                  let space = line.firstIndex(of: " "), let pid = Int32(line[..<space])
+            else { return nil }
+            return (pid, line)
+        }
+    }
+
+    /// `NAME=value` among the words `ps -E` appended to a command line.
+    static func environment(_ name: String, in line: String) -> String? {
+        line.split(separator: " ")
+            .first { $0.hasPrefix(name + "=") }
+            .map { String($0.dropFirst(name.count + 1)) }
     }
 
     /// The app itself, so a server that is still starting is told apart

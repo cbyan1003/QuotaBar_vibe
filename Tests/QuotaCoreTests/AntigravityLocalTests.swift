@@ -21,6 +21,22 @@ final class AntigravityLocalTests: XCTestCase {
         XCTAssertEqual(AntigravityLocal.flag("--csrf_token", in: "x --csrf_token=abc --y"), "abc")
     }
 
+    /// 2.34.0 (2026-11-22) starts the server with no `--csrf_token`; the token
+    /// is in its environment, which `ps -E` appends to the command line.
+    func testTheTokenFromTheEnvironmentOnNewerVersions() {
+        let plain = """
+          96813 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity --subclient_type hub --override_ide_version 2.34.0 --https_server_port 0 --read_host_bridge_token_from_stdin
+        """
+        XCTAssertEqual(AntigravityLocal.servers(inProcessList: plain), [])
+        XCTAssertEqual(AntigravityLocal.unlabelledServers(inProcessList: plain), [96813])
+
+        let withEnvironment = plain + " HOME=/Users/me ANTIGRAVITY_SERVER_CSRF_TOKEN=2a3b4c5d-aaaa-bbbb-cccc-000000000000 LANG=en_US.UTF-8"
+        XCTAssertEqual(AntigravityLocal.servers(inProcessList: withEnvironment), [
+            AntigravityLocal.Server(pid: 96813, csrfToken: "2a3b4c5d-aaaa-bbbb-cccc-000000000000"),
+        ])
+        XCTAssertEqual(AntigravityLocal.unlabelledServers(inProcessList: withEnvironment), [])
+    }
+
     func testItsPortsComeFromLsof() {
         let listing = """
         COMMAND    PID  USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME

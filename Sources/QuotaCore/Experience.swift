@@ -161,6 +161,8 @@ public struct PaceAlertPrefs: Codable, Equatable, Sendable {
 /// a surface's own light only speaks for what it draws.
 public enum DisplaySurface: String, Codable, CaseIterable, Sendable, Identifiable {
     case panel
+    /// The menu-bar item: its figures, and the providers its glyph sums up.
+    case menuBar
     case dock
     case island
     case desktop
@@ -170,6 +172,7 @@ public enum DisplaySurface: String, Codable, CaseIterable, Sendable, Identifiabl
     public var displayName: String {
         switch self {
         case .panel: L10n.t("Panel", "下拉面板")
+        case .menuBar: L10n.t("Menu bar", "菜单栏")
         case .dock: L10n.t("Dock", "停靠条")
         case .island: L10n.t("Island", "刘海岛")
         case .desktop: L10n.t("Desktop", "桌面卡片")
