@@ -44,6 +44,41 @@ enum SQLiteRead {
         return out
     }
 
+    /// Rows of an integer column and a blob column, in that order. Empty on
+    /// any failure, like `rows`. For tables whose payload is binary, which
+    /// `rows` would cut short at the first zero byte.
+    ///
+    /// `immutable: false` is only for a private copy: SQLite then reads the
+    /// copy's `-wal` file too, which it may need to open for writing.
+    static func blobs(inFile path: String, query: String, immutable: Bool = true) -> [(int: Int?, blob: Data?)] {
+        guard FileManager.default.fileExists(atPath: path) else { return [] }
+        var db: OpaquePointer?
+        let uri = immutable ? "file:\(path)?immutable=1" : "file:\(path)"
+        let flags = immutable ? SQLITE_OPEN_READONLY | SQLITE_OPEN_URI : SQLITE_OPEN_READWRITE | SQLITE_OPEN_URI
+        guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK
+        else {
+            sqlite3_close(db)
+            return []
+        }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_column_count(statement) >= 2
+        else { return [] }
+        defer { sqlite3_finalize(statement) }
+        var out: [(int: Int?, blob: Data?)] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let number = sqlite3_column_type(statement, 0) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(statement, 0))
+            var blob: Data?
+            let length = Int(sqlite3_column_bytes(statement, 1))
+            if length > 0, let bytes = sqlite3_column_blob(statement, 1) {
+                blob = Data(bytes: bytes, count: length)
+            }
+            out.append((number, blob))
+        }
+        return out
+    }
+
     /// Opens `path` read-only and returns the first column of the first row,
     /// for a query bound with a single text parameter. nil on any failure —
     /// a locked or absent database must degrade, never throw.

@@ -33,7 +33,7 @@ Codex and Claude can each store a relay address and key in Settings. QuotaBar as
 
 ## Usage
 
-Settings → Usage reads local session logs and builds a year heatmap. The sources are Codex, Claude Code, and Cursor. Cursor comes from the account signed in on this Mac and is cached locally.
+Settings → Usage reads local session logs and builds a year heatmap. The sources are Codex, Claude Code, Cursor, and Antigravity. Cursor comes from the account signed in on this Mac and is cached locally. Antigravity is read from its conversation files in `~/.gemini/antigravity/conversations`: only each call's model and token counts, never the conversation. Its cost is an estimate at the models' list prices, not your bill.
 
 Click a day on the heatmap. The model list under the grid reorders to that day's usage, largest first. Click the same day again and the list returns to the whole year. Click a model row to show that model alone on the grid.
 

@@ -8,6 +8,7 @@ public enum CostSource: String, Sendable, CaseIterable, Codable {
     case codexCLI
     case openCode
     case cursor
+    case antigravity
 
     public var displayName: String {
         switch self {
@@ -15,6 +16,7 @@ public enum CostSource: String, Sendable, CaseIterable, Codable {
         case .codexCLI: "Codex"
         case .openCode: "OpenCode"
         case .cursor: "Cursor"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -23,7 +25,7 @@ public enum CostSource: String, Sendable, CaseIterable, Codable {
     /// price tokens at list rates and cannot see plan-included usage.
     public var isEstimated: Bool {
         switch self {
-        case .claudeCode, .codexCLI: true
+        case .claudeCode, .codexCLI, .antigravity: true
         case .openCode, .cursor: false
         }
     }
@@ -40,6 +42,7 @@ public enum CostSource: String, Sendable, CaseIterable, Codable {
         case .codexCLI: "2563EB"    // deep blue
         case .openCode: "0D9488"    // teal, well clear of the blue
         case .cursor: "7C3AED"      // violet; Cursor's own teal sits on OpenCode
+        case .antigravity: "CA8A04" // amber, clear of the blues and the violet
         }
     }
 }
@@ -298,6 +301,7 @@ extension CostSource {
         case .codexCLI: "codex"
         case .openCode: "opencode"
         case .cursor: "cursor"
+        case .antigravity: "antigravity"
         }
     }
 }
@@ -397,7 +401,7 @@ private func rates(for model: String, catalog: PricingCatalog = .shared) -> Rate
 
 private func cost(of event: TokenEvent) -> Double {
     if let preset = event.presetCost { return preset }
-    let r = rates(for: event.model)
+    let r = rates(for: AntigravityUsage.priced(event.model))
     return (Double(event.input) * r.input
         + Double(event.output) * r.output
         + Double(event.cacheWrite5m) * r.cacheWrite5m
@@ -419,6 +423,8 @@ public struct CostPaths: Sendable {
     /// Cursor usage events cached from the account, one JSON file. Cursor does
     /// not write token counts into a session log the way the CLIs do.
     public var cursorUsage: URL
+    /// Antigravity's conversation databases, one SQLite file each.
+    public var antigravityConversations: URL
     /// Session logs copied from another machine. Scanned in full on every
     /// archive pass so their older days are not dropped by the incremental cutoff.
     public var extraClaudeProjects: [URL]
@@ -431,6 +437,7 @@ public struct CostPaths: Sendable {
         codexSessions: URL,
         openCodeDatabase: URL = URL(fileURLWithPath: "/nonexistent/opencode.db"),
         cursorUsage: URL = URL(fileURLWithPath: "/nonexistent/cursor-usage.json"),
+        antigravityConversations: URL = URL(fileURLWithPath: "/nonexistent/antigravity-conversations"),
         extraClaudeProjects: [URL] = [],
         extraCodexSessions: [URL] = [])
     {
@@ -438,6 +445,7 @@ public struct CostPaths: Sendable {
         self.codexSessions = codexSessions
         self.openCodeDatabase = openCodeDatabase
         self.cursorUsage = cursorUsage
+        self.antigravityConversations = antigravityConversations
         self.extraClaudeProjects = extraClaudeProjects
         self.extraCodexSessions = extraCodexSessions
     }
@@ -450,6 +458,7 @@ public struct CostPaths: Sendable {
             codexSessions: home.appendingPathComponent(".codex/sessions"),
             openCodeDatabase: home.appendingPathComponent(".local/share/opencode/opencode.db"),
             cursorUsage: AppSupport.directory.appendingPathComponent("cursor-usage.json"),
+            antigravityConversations: AntigravityUsage.conversations,
             extraClaudeProjects: [support.appendingPathComponent("claude/projects")],
             extraCodexSessions: [support.appendingPathComponent("codex/sessions")])
     }
@@ -480,6 +489,7 @@ public enum CostEstimator {
         events.append(contentsOf: scanCodex(root: paths.codexSessions, cutoff: cutoff))
         events.append(contentsOf: scanOpenCode(database: paths.openCodeDatabase, cutoff: cutoff))
         events.append(contentsOf: scanCursor(file: paths.cursorUsage, cutoff: cutoff))
+        events.append(contentsOf: scanAntigravity(root: paths.antigravityConversations, cutoff: cutoff))
 
         let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: now)
@@ -567,6 +577,7 @@ public enum CostEstimator {
         events.append(contentsOf: scanCodex(root: paths.codexSessions, cutoff: cutoff))
         events.append(contentsOf: scanOpenCode(database: paths.openCodeDatabase, cutoff: cutoff))
         events.append(contentsOf: scanCursor(file: paths.cursorUsage, cutoff: cutoff))
+        events.append(contentsOf: scanAntigravity(root: paths.antigravityConversations, cutoff: cutoff))
 
         var seen = Set<String>()
         var perDay: [Date: UsageDay] = [:]
@@ -625,7 +636,8 @@ public enum CostEstimator {
         paths: CostPaths = .default,
         since cutoff: Date,
         now: Date = Date(),
-        cursorSince: Date? = nil) -> ArchiveScan
+        cursorSince: Date? = nil,
+        antigravitySince: Date? = nil) -> ArchiveScan
     {
         var events = scanClaude(root: paths.claudeProjects, cutoff: cutoff)
         events.append(contentsOf: scanCodex(root: paths.codexSessions, cutoff: cutoff))
@@ -634,6 +646,10 @@ public enum CostEstimator {
         // whose age matches the log cutoff. The first time it is folded in,
         // the caller reaches further back than the incremental log scan.
         events.append(contentsOf: scanCursor(file: paths.cursorUsage, cutoff: cursorSince ?? cutoff))
+        // A conversation file is rewritten as it grows, so its mtime is a fair
+        // age; the first pass reads from the same floor Cursor's does.
+        events.append(contentsOf: scanAntigravity(
+            root: paths.antigravityConversations, cutoff: antigravitySince ?? cutoff))
         for root in paths.extraClaudeProjects {
             events.append(contentsOf: historical(scanClaude(root: root, cutoff: .distantPast)))
         }
@@ -645,6 +661,7 @@ public enum CostEstimator {
         var activity = ActivityMinutes(scannedAt: now)
         let recent = now.addingTimeInterval(-ActivityMinutes.horizon)
         let cursorCutoff = cursorSince ?? cutoff
+        let antigravityCutoff = antigravitySince ?? cutoff
         // Per day, project, CLI and mode: the day itself, plus the sessions and
         // minutes seen, which only become counts at the end.
         struct ProjectBucket {
@@ -661,7 +678,9 @@ public enum CostEstimator {
             }
             let eventFloor: Date = event.historical
                 ? .distantPast
-                : (event.source == .cursor ? cursorCutoff : cutoff)
+                : event.source == .cursor ? cursorCutoff
+                : event.source == .antigravity ? antigravityCutoff
+                : cutoff
             guard event.timestamp >= eventFloor else { continue }
             let day = UsageArchive.dayKey(event.timestamp)
             var fresh = ArchiveEntry()
@@ -929,6 +948,33 @@ public enum CostEstimator {
         }
     }
 
+    // MARK: Antigravity (~/.gemini/antigravity/conversations/*.db)
+
+    /// One event per model call, from Antigravity's own conversation files
+    /// (`AntigravityUsage`). Priced like the CLIs' logs: Antigravity records
+    /// no cost, and its quota is a share of the plan rather than a bill.
+    private static func scanAntigravity(root: URL, cutoff: Date) -> [TokenEvent] {
+        walk(root, cutoff: cutoff, filter: { $0.pathExtension == "db" }) { url, _ in
+            AntigravityUsage.calls(inDatabase: url).compactMap { call in
+                guard call.timestamp >= cutoff else { return nil }
+                return TokenEvent(
+                    timestamp: call.timestamp,
+                    source: .antigravity,
+                    model: call.model,
+                    input: call.input,
+                    output: call.output,
+                    cacheWrite5m: 0,
+                    cacheWrite1h: 0,
+                    cacheRead: call.cacheRead,
+                    dedupeKey: "antigravity|\(call.conversation)|\(call.index)",
+                    presetCost: nil,
+                    cwd: call.workspace,
+                    mode: .ide,
+                    session: call.conversation)
+            }
+        }
+    }
+
     // MARK: Shared plumbing
 
     private static func walk(
@@ -1139,6 +1185,7 @@ extension ProviderID {
         case .codex: .codexCLI
         case .opencodeGo: .openCode
         case .cursor: .cursor
+        case .antigravity: .antigravity
         default: nil
         }
     }

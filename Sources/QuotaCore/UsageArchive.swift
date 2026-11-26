@@ -148,6 +148,19 @@ public struct UsageArchive: Codable, Equatable, Sendable {
         return incremental
     }
 
+    /// How far back Antigravity's conversation files are read: to the start
+    /// of last year until the archive holds an Antigravity row, as for
+    /// Cursor, so the first pass after this source was added fills in its
+    /// history instead of only the last two days.
+    public func antigravityScanStart(now: Date = Date(), calendar: Calendar = .current) -> Date {
+        let year = calendar.component(.year, from: now)
+        let floor = calendar.date(from: DateComponents(year: year - 1, month: 1, day: 1))
+            ?? now.addingTimeInterval(-400 * 86_400)
+        let has = days.values.contains { $0[CostSource.antigravity.rawValue] != nil }
+        guard has, let incremental = incrementalCutoff(calendar: calendar) else { return floor }
+        return incremental
+    }
+
     /// Where the next scan should start: two days before the last one, so a
     /// session still being written at the last scan is read in full.
     public func incrementalCutoff(calendar: Calendar = .current) -> Date? {
@@ -279,7 +292,8 @@ public final class UsageArchiveStore: @unchecked Sendable {
         var cutoff = min(snapshot.incrementalCutoff() ?? .distantPast, projectCutoff)
         if imported != seenImport { cutoff = .distantPast }
         let scan = CostEstimator.archiveScan(
-            paths: paths, since: cutoff, now: now, cursorSince: snapshot.cursorScanStart(now: now))
+            paths: paths, since: cutoff, now: now, cursorSince: snapshot.cursorScanStart(now: now),
+            antigravitySince: snapshot.antigravityScanStart(now: now))
         projects.merge(scan.projects, infos: scan.projectRefs, scannedAt: now, full: cutoff == .distantPast)
         lock.lock()
         archive.merge(scan.days, scannedAt: now, full: cutoff == .distantPast)

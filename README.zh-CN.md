@@ -33,7 +33,7 @@ Codex 和 Claude 的设置里可以分别填写中转站地址和密钥。QuotaB
 
 ## 用量
 
-设置里的「用量统计」读取本机会话日志，画成全年热力图。来源是 Codex、Claude Code 和 Cursor。Cursor 来自这台 Mac 上已登录的账号，并缓存在本地。
+设置里的「用量统计」读取本机会话日志，画成全年热力图。来源是 Codex、Claude Code、Cursor 和 Antigravity。Cursor 来自这台 Mac 上已登录的账号，并缓存在本地。Antigravity 读取它在本机 `~/.gemini/antigravity/conversations` 里的对话文件，只取每次调用的模型和 token 数，不读对话内容；花费按模型的公开价格估算，不是你的实际账单。
 
 在热力图上点某一天，下面的模型列表会改成按这一天的用量从高到低排。再点一次同一天，列表回到全年。点某一行模型，热力图只显示这个模型。
 
