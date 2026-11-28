@@ -247,6 +247,9 @@ struct ProviderCardView: View {
             if id == .claude {
                 ClaudeSessionSyncSection(model: store.claudeSessions, compact: compact)
             }
+            if id == .antigravity {
+                AntigravityAccountsSection(store: store, accounts: store.antigravityAccounts, compact: compact)
+            }
             if let source = id.costSource {
                 trend(source)
                 spendRows(source)
@@ -362,6 +365,9 @@ struct ProviderCardView: View {
         }
         if id == .claude {
             ClaudeSessionSyncMenu(model: store.claudeSessions)
+        }
+        if id == .antigravity {
+            AntigravityAccountsMenu(store: store, accounts: store.antigravityAccounts)
         }
         Divider()
         if store.enabled.first != id {

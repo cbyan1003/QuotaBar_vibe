@@ -282,6 +282,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
+        if arguments.contains("--antigravity-accounts") {
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                await Diagnostics.printAntigravityAccounts()
+                done.signal()
+            }
+            done.wait()
+            NSApp.terminate(nil)
+            return
+        }
         if arguments.contains("--ledger") {
             Diagnostics.printLedger()
             NSApp.terminate(nil)

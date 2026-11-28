@@ -400,6 +400,12 @@ private struct CredentialEditor: View {
                 }
             }
 
+            if id == .antigravity {
+                SettingRow(L10n.t("Accounts", "账号")) {
+                    AntigravityAccountsSettings(store: store, accounts: store.antigravityAccounts)
+                }
+            }
+
             if acceptsRelay {
                 relayFields
             }

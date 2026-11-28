@@ -174,6 +174,37 @@ enum Diagnostics {
         }
     }
 
+    /// `--antigravity-accounts`: what switching would work with, read only.
+    /// Addresses are shown masked and no token is printed.
+    static func printAntigravityAccounts() async {
+        func mask(_ email: String) -> String {
+            guard let at = email.firstIndex(of: "@") else { return "***" }
+            return String(email.prefix(2)) + "***" + email[at...]
+        }
+        let vault = AntigravityAccountVault.shared
+        let current = await vault.current()
+        print("signed in: \(current.map { mask($0.email) } ?? "none")")
+        if let current {
+            print("  refresh token: \(current.refreshToken != nil ? "yes" : "no"), expires: \(current.expiry.map { "\($0)" } ?? "?")")
+        }
+        print("installed OAuth client found: \(AntigravityTokenRefresh.installedClient() != nil)")
+        let kept = await vault.accounts()
+        print("kept accounts: \(kept.count)")
+        for account in kept {
+            let reading: String
+            do {
+                let signIn = try await vault.credentials(for: account.id)
+                let snapshot = try await AntigravityProvider.usage(accessToken: signIn.accessToken)
+                let tightest = snapshot.windows.compactMap(\.usedPercent).max() ?? 0
+                reading = "\(snapshot.windows.count) windows, tightest \(Int(tightest))% used"
+            } catch {
+                reading = "error: \(error.localizedDescription)"
+            }
+            print("  \(mask(account.email)) \(account.plan ?? "") — \(reading)")
+        }
+        print("conversations (shared by every account): \(await vault.conversationCount())")
+    }
+
     /// `--ledger`: the year-to-date ledger behind the usage pane, with the
     /// scan time — the first read of a big log tree is the number to watch.
     static func printLedger() {

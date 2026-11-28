@@ -180,6 +180,9 @@ final class UsageStore: ObservableObject {
     let claudeSessions = ClaudeSessionSyncModel()
     /// What the last Codex account switch or save said, for Settings.
     @Published var codexSwitchNotice: String?
+    /// The Antigravity accounts kept besides the one the app is signed in as.
+    let antigravityAccounts = AntigravityAccountsModel()
+    @Published var antigravitySwitchNotice: String?
     /// Quota Run: the personal records every reading feeds, and the upload
     /// once the owner has joined.
     let run: RunCenter
@@ -582,6 +585,7 @@ final class UsageStore: ObservableObject {
         retrying.remove(id)
         // The other kept Codex accounts are read on the same beat.
         if id == .codex { Task { await codexAccounts.readOthers() } }
+        if id == .antigravity { Task { await antigravityAccounts.readOthers() } }
         switch result {
         case let .success(reading):
             let snapshot = withBalanceEstimate(id, reading)

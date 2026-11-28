@@ -31,8 +31,14 @@ public struct AntigravityProvider: QuotaProvider {
         guard !token.isExpired() else {
             throw ProviderError.notConfigured(hint: Self.expiredTokenHint(local))
         }
+        return try await Self.usage(accessToken: token.accessToken)
+    }
+
+    /// The Cloud Code quota for one access token: the signed-in account's,
+    /// or a kept one's (see `AntigravityAccountVault`).
+    public static func usage(accessToken: String) async throws -> UsageSnapshot {
         let headers = [
-            "Authorization": "Bearer \(token.accessToken)",
+            "Authorization": "Bearer \(accessToken)",
             "Accept": "application/json",
             "User-Agent": "antigravity",
         ]

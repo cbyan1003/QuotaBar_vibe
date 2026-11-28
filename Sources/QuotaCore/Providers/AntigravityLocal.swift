@@ -115,6 +115,19 @@ enum AntigravityLocal {
         }
     }
 
+    /// After a switch: ends the app's language servers so the app starts
+    /// fresh ones, which read the new sign-in. The window and its
+    /// conversations stay open; a reply being written is cut off. This is
+    /// Antigravity-Manager's hot switch, which it found reliable on 2.34.
+    /// Returns whether the app was open.
+    @discardableResult
+    static func reloadServers() async -> Bool {
+        let list = await Task.detached { ToolRunner.run("/bin/ps", ["-ax", "-o", "pid=,command="], timeout: 5) }.value
+        let text = list.map { String(decoding: $0.output, as: UTF8.self) } ?? ""
+        for (pid, _) in appServers(inProcessList: text) { kill(pid, SIGTERM) }
+        return isAppRunning(inProcessList: text)
+    }
+
     /// `NAME=value` among the words `ps -E` appended to a command line.
     static func environment(_ name: String, in line: String) -> String? {
         line.split(separator: " ")

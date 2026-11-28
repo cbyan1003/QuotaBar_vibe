@@ -166,6 +166,18 @@ enum Snapshot {
                 ])),
                 "acct-old": .init(snapshot: nil, error: CodexAccountError.signInAgain(email: "spare@example.com").localizedDescription),
             ])
+        store.antigravityAccounts.seedForPreview(
+            saved: [
+                AntigravityAccount(id: "work@example.com", email: "work@example.com", plan: "Pro", savedAt: now),
+                AntigravityAccount(id: "spare@example.com", email: "spare@example.com", plan: "Pro", savedAt: now),
+            ],
+            activeID: "work@example.com",
+            readings: [
+                "spare@example.com": .init(snapshot: UsageSnapshot(planName: "Pro", windows: [
+                    UsageWindow(title: "Claude and GPT", usedPercent: 35, resetsAt: now.addingTimeInterval(9_000), scope: "Claude and GPT"),
+                ])),
+            ],
+            conversations: 10)
         // `--panel-preview live-sync` reads the real session folders instead
         // (read-only until Sync is pressed), to check the loading path.
         if !CommandLine.arguments.contains("live-sync") {
@@ -185,6 +197,15 @@ enum Snapshot {
         store.experience.welcomeDismissed = true
         store.experience.panelTranslucent = translucent
         store.experience.expandedCards = [ProviderID.claude.rawValue]
+        // `--panel-preview antigravity`: its card open, with kept accounts.
+        if CommandLine.arguments.contains("antigravity") {
+            store.enabled = [.antigravity, .codex, .claude]
+            store.states[.antigravity] = .loaded(UsageSnapshot(planName: "Pro", account: "work@example.com", windows: [
+                UsageWindow(title: "Gemini", usedPercent: 22, resetsAt: referenceDate.addingTimeInterval(12_000), scope: "Gemini"),
+                UsageWindow(title: "Claude and GPT", usedPercent: 64, resetsAt: referenceDate.addingTimeInterval(7_000), scope: "Claude and GPT"),
+            ], fetchedAt: referenceDate))
+            store.experience.expandedCards = [ProviderID.antigravity.rawValue]
+        }
         panelPreviewStore = store
         MenuPanelController.shared.configure(store: store)
         MenuPanelController.shared.pinned = true
@@ -396,6 +417,20 @@ enum Snapshot {
     /// `logged`: with a month of Codex CLI traffic in the local logs, so the
     /// callout's usage face has bars to draw — what decides the card's
     /// height when the plan reports few windows.
+    /// The Antigravity card open on its kept accounts: the signed-in one and
+    /// a spare read with its own sign-in.
+    private static func antigravityAccountsStore() -> UsageStore {
+        let now = referenceDate
+        let store = makeStore(selected: nil)
+        store.enabled = [.antigravity]
+        store.states[.antigravity] = .loaded(UsageSnapshot(planName: "Pro", account: "work@example.com", windows: [
+            UsageWindow(title: "Gemini", usedPercent: 22, resetsAt: now.addingTimeInterval(12_000), scope: "Gemini"),
+            UsageWindow(title: "Claude and GPT", usedPercent: 64, resetsAt: now.addingTimeInterval(7_000), scope: "Claude and GPT"),
+        ], fetchedAt: now))
+        store.experience.expandedCards = [ProviderID.antigravity.rawValue]
+        return store
+    }
+
     private static func codexReserveStore(logged: Bool = false) -> UsageStore {
         let json = """
         {"email":"you@example.com","plan_type":"pro",
@@ -480,6 +515,16 @@ enum Snapshot {
                     .background(Color(white: 0.06))
                     .environment(\.colorScheme, .dark),
                 to: url, name: "panel-card-codex-reserve-\(suffix)", backing: Color(white: 0.06))
+            for dark in [true, false] {
+                let backing = dark ? Color(white: 0.06) : Color(white: 0.93)
+                render(
+                    ProviderCardView(store: antigravityAccountsStore(), id: .antigravity)
+                        .frame(width: 340)
+                        .padding(12)
+                        .background(backing)
+                        .environment(\.colorScheme, dark ? .dark : .light),
+                    to: url, name: "panel-card-antigravity-accounts-\(suffix)\(dark ? "" : "-light")", backing: backing)
+            }
             let callout = ProviderCallout(store: failingStore(), id: .claude)
                 .padding(20)
                 .environment(\.colorScheme, .dark)
