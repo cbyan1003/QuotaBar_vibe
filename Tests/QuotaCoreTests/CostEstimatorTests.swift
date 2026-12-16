@@ -170,6 +170,70 @@ final class CostEstimatorTests: XCTestCase {
         XCTAssertEqual(CostEstimator.summary(paths: paths, now: now).windowUSD, 1.25, accuracy: 0.0001)
     }
 
+    // MARK: Fast tier
+
+    func testFastTariffIsExactModelsOnly() {
+        XCTAssertEqual(FastTariff.factors(model: "gpt-6-astra", tier: "priority")?.input, 2)
+        XCTAssertEqual(FastTariff.factors(model: "gpt-6.3-astra", tier: "priority")?.output, 2)
+        XCTAssertNil(FastTariff.factors(model: "gpt-6-sol", tier: "priority"))
+        XCTAssertEqual(FastTariff.factors(model: "gpt-5.5-2026-09-26", tier: "fast")?.output, 2.5)
+        XCTAssertNil(FastTariff.factors(model: "gpt-5.5-reseller", tier: "fast"))
+        XCTAssertNil(FastTariff.factors(model: "gpt-5.5-2026-99-99", tier: "fast"))
+        XCTAssertNil(FastTariff.factors(model: "gpt-6-astra", tier: "default"))
+        XCTAssertNil(FastTariff.factors(model: "claude-opus-5", tier: "priority"))
+        XCTAssertEqual(FastTariff.factors(model: "claude-opus-5", tier: "fast")?.input, 2)
+    }
+
+    private func codexSession(tier: String?) -> [String] {
+        var lines = [
+            #"{"type":"session_meta","timestamp":"2026-08-26T09:59:00.000Z","payload":{"id":"thread-1"}}"#,
+            #"{"type":"turn_context","timestamp":"2026-08-26T09:59:01.000Z","payload":{"model":"gpt-5.6-sol"}}"#,
+        ]
+        if let tier {
+            lines.append(#"{"type":"event_msg","timestamp":"2026-08-26T09:59:02.000Z","payload":{"type":"thread_settings_applied","thread_id":"thread-1","thread_settings":{"service_tier":"\#(tier)"}}}"#)
+        }
+        lines.append(codexLine(input: 1_000_000, cached: 400_000, output: 100_000))
+        return lines
+    }
+
+    func testCodexPriorityTurnsBillAtTheFastMultiple() throws {
+        try writeCodex("rollout-1.jsonl", lines: codexSession(tier: nil))
+        let standard = CostEstimator.summary(paths: paths, now: now).windowUSD
+
+        CostEstimator.resetCache()
+        try writeCodex("rollout-1.jsonl", lines: codexSession(tier: "priority"))
+        let fast = CostEstimator.summary(paths: paths, now: now).windowUSD
+
+        XCTAssertGreaterThan(standard, 0)
+        XCTAssertEqual(fast, standard * 2, accuracy: 0.0001)
+    }
+
+    func testCodexSettingsForAnotherThreadAreIgnored() throws {
+        var lines = codexSession(tier: nil)
+        lines.insert(#"{"type":"event_msg","timestamp":"2026-08-26T09:59:02.000Z","payload":{"type":"thread_settings_applied","thread_id":"parent","thread_settings":{"service_tier":"priority"}}}"#, at: 2)
+        try writeCodex("rollout-1.jsonl", lines: lines)
+        let parentOnly = CostEstimator.summary(paths: paths, now: now).windowUSD
+
+        CostEstimator.resetCache()
+        try writeCodex("rollout-1.jsonl", lines: codexSession(tier: nil))
+        XCTAssertEqual(parentOnly, CostEstimator.summary(paths: paths, now: now).windowUSD, accuracy: 0.0001)
+    }
+
+    func testCodexResentSnapshotIsCountedOnce() throws {
+        func snapshot(_ timestamp: String) -> String {
+            """
+            {"type":"event_msg","timestamp":"\(timestamp)","payload":{"type":"token_count",\
+            "info":{"total_token_usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":50},\
+            "last_token_usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":50}}}}
+            """
+        }
+        try writeCodex("rollout-1.jsonl", lines: [
+            snapshot("2026-08-26T10:00:00.000Z"),
+            snapshot("2026-08-26T10:00:30.000Z"),
+        ])
+        XCTAssertEqual(CostEstimator.summary(paths: paths, now: now).windowTokens, 550)
+    }
+
     // MARK: Time boundaries
 
     func testEventsOutsideTheLookbackWindowAreExcluded() throws {
@@ -254,7 +318,7 @@ final class CostEstimatorTests: XCTestCase {
         XCTAssertEqual(derivedLedger.days.count, scannedLedger.days.count)
         XCTAssertEqual(derivedLedger.days.map(\.tokens), scannedLedger.days.map(\.tokens))
         XCTAssertEqual(derivedLedger.total(.source(.codexCLI)), scannedLedger.total(.source(.codexCLI)))
-        XCTAssertEqual(derivedLedger.models().map(\.model), scannedLedger.models().map(\.model))
+        XCTAssertEqual(derivedLedger.models().map(\.key), scannedLedger.models().map(\.key))
     }
 
     /// A log that keeps growing must not pile up parses in memory: the cache

@@ -251,11 +251,82 @@ struct ProviderCardView: View {
                 AntigravityAccountsSection(store: store, accounts: store.antigravityAccounts, compact: compact)
             }
             if let source = id.costSource {
+                windowSpend(snapshot, source)
                 trend(source)
                 spendRows(source)
             }
             links(snapshot)
         }
+    }
+
+    /// What each fixed-length window has cost on this Mac since it opened,
+    /// and roughly what the whole window holds at that rate.
+    @ViewBuilder
+    private func windowSpend(_ snapshot: UsageSnapshot, _ source: CostSource) -> some View {
+        let rows = store.recentSpend.scannedAt == nil ? [] : drawn(snapshot).windows.compactMap { window in
+            store.recentSpend.spend(in: window, source: source).map { (window: window, spend: $0) }
+        }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L10n.t("This window so far", "本窗口已花费"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                ForEach(rows, id: \.window.id) { row in
+                    windowSpendRow(row.window, row.spend)
+                }
+            }
+        }
+    }
+
+    private func windowSpendRow(_ window: UsageWindow, _ spend: WindowSpend) -> some View {
+        let counting = store.experience.tokenCounting
+        let tokens = spend.spent.tokens(counting)
+        return HStack(spacing: 6) {
+            Text(window.displayName)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.primary.opacity(0.75))
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if spend.spent.hasData {
+                Text("\(QuotaFormat.money(spend.spent.usd)) · \(QuotaFormat.compact(tokens))")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color.primary.opacity(0.8))
+                if let full = spend.estimatedFullUSD {
+                    Text(L10n.t("≈ \(QuotaFormat.moneyCompact(full)) full", "整窗 ≈ \(QuotaFormat.moneyCompact(full))"))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color(hex: id.accentHex))
+                }
+            } else {
+                Text(L10n.t("Nothing on this Mac", "本机没有记录"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.primary.opacity(0.4))
+            }
+        }
+        .lineLimit(1)
+        .contentShape(Rectangle())
+        .help(windowSpendHelp(window, spend))
+    }
+
+    private func windowSpendHelp(_ window: UsageWindow, _ spend: WindowSpend) -> String {
+        let opened = spend.openedAt.formatted(
+            Date.FormatStyle(date: Calendar.current.isDateInToday(spend.openedAt) ? .omitted : .abbreviated, time: .shortened)
+                .locale(L10n.locale))
+        let money = QuotaFormat.money(spend.spent.usd)
+        var text = L10n.t(
+            "Opened \(opened). The logs on this Mac show \(money) since, at list prices.",
+            "窗口从 \(opened) 开始，本机日志从那时起记了 \(money)（按官方价格估算）。")
+        if let full = spend.estimatedFullUSD, let used = spend.usedPercent {
+            text += L10n.t(
+                " That is \(QuotaFormat.percent(used)) of the window, so the whole window holds about \(QuotaFormat.money(full)).",
+                "这占了窗口的 \(QuotaFormat.percent(used))，按这个比例整个窗口约 \(QuotaFormat.money(full))。")
+        } else if spend.spent.hasData {
+            text += L10n.t(
+                " Under \(Int(WindowSpend.minimumPercentForEstimate))% used is too little to estimate the whole window.",
+                "已用不到 \(Int(WindowSpend.minimumPercentForEstimate))%，还估不出整个窗口。")
+        }
+        return text + L10n.t(
+            " Use on other devices, or under another account in the same window, is not in the logs here and skews the estimate.",
+            " 其他设备、或同一窗口里切换过的其他账号的用量不在本机日志里，会让估算偏差。")
     }
 
     private func trend(_ source: CostSource) -> some View {

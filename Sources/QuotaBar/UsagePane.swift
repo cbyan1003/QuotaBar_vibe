@@ -212,7 +212,7 @@ private struct HeatmapCards: View {
         switch scope {
         case .all: return year
         case let .source(source): return "\(source.displayName) · \(year)"
-        case let .model(model): return "\(model) · \(year)"
+        case let .model(key): return "\(key.name) · \(year)"
         }
     }
 
@@ -510,13 +510,15 @@ private struct ModelList: View {
     let ledger: UsageLedger
     @Binding var scope: LedgerScope
     var day: UsageDay?
+    /// `gpt-5-xhigh` and `gpt-5` share one row, and so does the heatmap filter.
+    @State private var folded = true
 
-    private var rows: [(model: String, source: CostSource, tokens: Int)] {
+    private var rows: [(key: ModelKey, tokens: Int)] {
         let subset: ArraySlice<UsageDay>? = day.flatMap { selected in
             guard let index = ledger.days.firstIndex(where: { $0.day == selected.day }) else { return nil }
             return ledger.days[index...index]
         }
-        return Array(ledger.models(within: scope.source, days: subset).prefix(8))
+        return Array(ledger.models(within: scope.source, days: subset, folded: folded).prefix(8))
     }
 
     private var total: Int {
@@ -527,6 +529,20 @@ private struct ModelList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.space1) {
+            HStack {
+                Button {
+                    folded.toggle()
+                    if case .model = scope { scope = .all }
+                } label: {
+                    Text(folded
+                        ? L10n.t("Effort levels merged", "已合并思考等级")
+                        : L10n.t("Effort levels separate", "思考等级分开"))
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
             if rows.isEmpty {
                 Text(day == nil
                     ? L10n.t("No usage in this range.", "这段时间没有用量。")
@@ -536,26 +552,27 @@ private struct ModelList: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)
             }
-            ForEach(rows, id: \.model) { row in
-                let on = scope == .model(row.model)
+            ForEach(rows, id: \.key) { row in
+                let source = row.key.source
+                let on = scope == .model(row.key)
                 Button {
                     withAnimation(.easeOut(duration: 0.2)) {
-                        scope = on ? (scope.source.map { .source($0) } ?? .all) : .model(row.model)
+                        scope = on ? .all : .model(row.key)
                     }
                 } label: {
                     HStack(spacing: Design.space2) {
-                        Circle().fill(row.source.color).frame(width: 6, height: 6)
-                        Text(row.model)
+                        Circle().fill(source.color).frame(width: 6, height: 6)
+                        Text(row.key.name)
                             .font(.system(size: 12, design: .monospaced))
                             .lineLimit(1)
-                        Text(row.source.displayName)
+                        Text(source.displayName)
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
                         Spacer(minLength: Design.space2)
                         GeometryReader { proxy in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Design.track)
-                                Capsule().fill(row.source.color.opacity(on ? 1 : 0.75))
+                                Capsule().fill(source.color.opacity(on ? 1 : 0.75))
                                     .frame(width: max(2, proxy.size.width * CGFloat(Double(row.tokens) / Double(max(1, total)))))
                             }
                         }
@@ -572,7 +589,7 @@ private struct ModelList: View {
                     .padding(.horizontal, 6)
                     .background(
                         RoundedRectangle(cornerRadius: Design.radiusTile - 2, style: .continuous)
-                            .fill(on ? row.source.color.opacity(0.14) : Color.clear))
+                            .fill(on ? source.color.opacity(0.14) : Color.clear))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -581,35 +598,83 @@ private struct ModelList: View {
     }
 }
 
+private enum TokenPart {
+    static let fresh = Color(hex: "3B82F6")
+    static let output = Color(hex: "3DD68C")
+    static let cacheWrite = Color(hex: "F5A524")
+    static let cacheRead = Color(hex: "A78BFA")
+}
+
 // MARK: - Months
 
-/// One column per month of this year, through the current month. Height is
-/// that month against the busiest one; colour is the CLI that logged it.
+/// One column per month. Each column is the token mix: fresh input, output,
+/// cache write, cache read. The legend is the same mix for the whole year,
+/// so there is not a second card repeating it.
 private struct MonthlyUsageCard: View {
     let ledger: UsageLedger
 
     private var rows: [UsageMonth] { ledger.months() }
+    private var mix: UsageComposition { ledger.composition() }
     private var peak: Int { max(1, rows.map(\.tokens).max() ?? 1) }
 
     var body: some View {
         SettingsCard(
             L10n.t("By month", "按月用量"),
             help: L10n.t(
-                "Tokens each month of this year, through today. The tallest bar is the busiest month. Colour is the CLI.",
-                "今年到今天为止，每个月的 token。最高的柱子是用量最大的月份，颜色是对应的工具。"))
+                "Each month through today, stacked as fresh input, output, cache write and cache read. Fresh input already has cache reads taken out, so a cache hit is not counted twice. The legend is the whole year.",
+                "今年到今天为止，每个月堆成新输入、输出、缓存写入和缓存读取。新输入已经去掉缓存读取，一次命中不会算两次。图例是全年合计。"))
         {
             if rows.isEmpty {
                 Text(L10n.t("No usage in this range.", "这段时间没有用量。"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
-                HStack(alignment: .bottom, spacing: 4) {
-                    ForEach(rows) { row in
-                        column(row)
+                VStack(alignment: .leading, spacing: Design.space3) {
+                    HStack(alignment: .bottom, spacing: 4) {
+                        ForEach(rows) { row in
+                            column(row)
+                        }
                     }
+                    legend
                 }
             }
         }
+    }
+
+    private var legend: some View {
+        VStack(alignment: .leading, spacing: Design.space2) {
+            HStack(spacing: Design.space3) {
+                part(L10n.t("Fresh input", "新输入"), mix.fresh, TokenPart.fresh)
+                part(L10n.t("Output", "输出"), mix.output, TokenPart.output)
+                part(L10n.t("Cache write", "缓存写入"), mix.cacheWrite, TokenPart.cacheWrite)
+                part(L10n.t("Cache read", "缓存读取"), mix.cacheRead, TokenPart.cacheRead)
+            }
+            Text("\(QuotaFormat.usd(mix.usd)) · \(perMillion)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var perMillion: String {
+        guard mix.tokens > 0 else { return "—" }
+        return QuotaFormat.usd(mix.usd / Double(mix.tokens) * 1_000_000) + " / MTok"
+    }
+
+    private func part(_ title: String, _ count: Int, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(title)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text("\(QuotaFormat.compact(count))  \(share(count, of: mix.tokens))")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func column(_ row: UsageMonth) -> some View {
@@ -644,22 +709,33 @@ private struct MonthlyUsageCard: View {
     }
 
     private func bars(_ row: UsageMonth, height: CGFloat) -> some View {
-        Group {
-            if row.tokens == 0 || row.bySource.isEmpty {
+        let parts = barParts(row)
+        let total = parts.reduce(0) { $0 + $1.tokens }
+        return Group {
+            if total == 0 {
                 Capsule()
                     .fill(Design.track)
                     .frame(width: 18, height: height)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(row.bySource.reversed(), id: \.source) { item in
-                        item.source.color
-                            .frame(height: max(1, height * CGFloat(item.tokens) / CGFloat(row.tokens)))
+                    ForEach(Array(parts.reversed().enumerated()), id: \.offset) { _, part in
+                        part.color
+                            .frame(height: max(1, height * CGFloat(part.tokens) / CGFloat(total)))
                     }
                 }
                 .frame(width: 18)
                 .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
             }
         }
+    }
+
+    private func barParts(_ row: UsageMonth) -> [(color: Color, tokens: Int)] {
+        [
+            (color: TokenPart.fresh, tokens: row.fresh),
+            (color: TokenPart.output, tokens: row.output),
+            (color: TokenPart.cacheWrite, tokens: row.cacheWrite),
+            (color: TokenPart.cacheRead, tokens: row.cacheRead),
+        ].filter { $0.tokens > 0 }
     }
 
     private func monthName(_ month: Int) -> String {
@@ -672,20 +748,17 @@ private struct MonthlyUsageCard: View {
     private func detail(_ row: UsageMonth) -> String {
         let name = monthName(row.month)
         guard row.tokens > 0 else { return L10n.t("\(name): no activity", "\(name)：没有用量") }
-        let split = row.bySource
-            .map { "\($0.source.displayName) \(QuotaFormat.compact($0.tokens))" }
-            .joined(separator: " · ")
         return L10n.t(
-            "\(name): \(QuotaFormat.compact(row.tokens)) tokens · \(QuotaFormat.usd(row.usd)) · \(row.activeDays) active days. \(split)",
-            "\(name)：\(QuotaFormat.compact(row.tokens)) token · \(QuotaFormat.usd(row.usd)) · \(row.activeDays) 个活跃日。\(split)")
+            "\(name): \(QuotaFormat.compact(row.tokens)) · fresh \(QuotaFormat.compact(row.fresh)) · output \(QuotaFormat.compact(row.output)) · cache write \(QuotaFormat.compact(row.cacheWrite)) · cache read \(QuotaFormat.compact(row.cacheRead))",
+            "\(name)：\(QuotaFormat.compact(row.tokens)) · 新输入 \(QuotaFormat.compact(row.fresh)) · 输出 \(QuotaFormat.compact(row.output)) · 缓存写入 \(QuotaFormat.compact(row.cacheWrite)) · 缓存读取 \(QuotaFormat.compact(row.cacheRead))")
     }
 }
 
 // MARK: - Volume
 
 /// The figures behind the grid: today, this week, this month, this year —
-/// per CLI in its colour, with the estimate under each — then the in/out/
-/// cache split and the models for one chosen period.
+/// per CLI in its colour, with the estimate under each — then the models
+/// for one chosen period. The token mix itself is the monthly chart.
 private struct VolumeCards: View {
     let ledger: UsageLedger
     @State private var period: LedgerPeriod = .month
@@ -698,7 +771,7 @@ private struct VolumeCards: View {
                 block(item.source)
             }
         }
-        SettingsCard(L10n.t("Breakdown", "构成")) {
+        SettingsCard(L10n.t("Models in this period", "这个周期的模型")) {
             breakdown
         }
     }
@@ -772,21 +845,14 @@ private struct VolumeCards: View {
                 selection: period,
                 onSelect: { period = $0 })
             .frame(width: 300)
-            HStack(alignment: .top, spacing: Design.space4) {
-                kind(L10n.t("Input", "输入"), sum.input)
-                kind(L10n.t("Output", "输出"), sum.output)
-                kind(L10n.t("Cache read", "缓存读取"), sum.cacheRead)
-                kind(L10n.t("Cache write", "缓存写入"), sum.cacheWrite)
-                kind(L10n.t("Est. cost", "估算费用"), nil, text: QuotaFormat.usd(sum.usd))
-            }
-            let models = ledger.models(days: ledger.days(in: period)).prefix(6)
+            let models = ledger.models(days: ledger.days(in: period), folded: true).prefix(6)
             if !models.isEmpty {
                 Rule()
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(models), id: \.model) { row in
+                    ForEach(Array(models), id: \.key) { row in
                         HStack(spacing: Design.space2) {
-                            Circle().fill(row.source.color).frame(width: 6, height: 6)
-                            Text(row.model)
+                            Circle().fill(row.key.source.color).frame(width: 6, height: 6)
+                            Text(row.key.name)
                                 .font(.system(size: 12, design: .monospaced))
                                 .lineLimit(1)
                             Spacer(minLength: Design.space2)
@@ -801,15 +867,6 @@ private struct VolumeCards: View {
                 }
             }
         }
-    }
-
-    private func kind(_ label: String, _ count: Int?, text: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            SectionLabel(text: label)
-            Text(text ?? QuotaFormat.compact(count ?? 0))
-                .font(.system(size: 15, weight: .semibold, design: .monospaced))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

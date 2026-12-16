@@ -133,6 +133,8 @@ final class UsageStore: ObservableObject {
     @Published var experienceRevision = 0
     /// QuotaBar's own record of local token traffic, from the archive.
     @Published var archive: UsageArchive = UsageArchiveStore.shared.current
+    /// Spend per five minutes, for what each quota window has cost so far.
+    @Published var recentSpend = RecentSpend()
     /// The same tokens by project, from the project archive.
     @Published var projectArchive: ProjectArchive = UsageArchiveStore.shared.projects.current
     @Published var isUpdatingArchive = false
@@ -1050,6 +1052,7 @@ final class UsageStore: ObservableObject {
         self.archive = archive
         projectArchive = UsageArchiveStore.shared.projects.current
         guard archive.fullScanDone else { return }
+        recentSpend = UsageArchiveStore.shared.recentSpend
         cost = archive.costSummary()
         ledger = archive.ledger()
         evaluateSpendNotices()

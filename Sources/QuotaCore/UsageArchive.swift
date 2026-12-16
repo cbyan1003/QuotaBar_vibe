@@ -83,6 +83,18 @@ public struct UsageArchive: Codable, Equatable, Sendable {
     /// When the logs were last read, and whether a full read has happened.
     public var lastScan: Date?
     public var fullScanDone = false
+    /// The `accountingRevision` the kept figures were counted under; nil
+    /// before revisions were recorded.
+    public var accountingRevision: Int?
+
+    /// Raised when a CLI's logs start being counted or priced differently.
+    /// The next scan reads everything, and for `recountedSources` its figures
+    /// replace the kept ones instead of only ever growing them. Revision 2:
+    /// Codex fast-tier pricing, and its re-sent snapshots no longer counted twice.
+    public static let currentAccountingRevision = 2
+    public static let recountedSources: Set<String> = [CostSource.codexCLI.rawValue]
+
+    public var needsRecount: Bool { (accountingRevision ?? 1) < Self.currentAccountingRevision }
 
     public init() {}
 
@@ -111,12 +123,14 @@ public struct UsageArchive: Codable, Equatable, Sendable {
     /// readings wins: a later scan of the same logs only ever grows a count,
     /// so a smaller one means the logs lost something, and the archive keeps
     /// what it had.
-    public mutating func merge(_ fresh: ArchiveDays, scannedAt: Date, full: Bool) {
+    /// `recounting` CLIs take the fresh figure outright wherever the scan
+    /// found that day and model.
+    public mutating func merge(_ fresh: ArchiveDays, scannedAt: Date, full: Bool, recounting: Set<String> = []) {
         for (day, sources) in fresh {
             for (source, models) in sources {
                 for (model, entry) in models {
                     let kept = days[day]?[source]?[model]
-                    if kept == nil || entry.allTokens >= kept!.allTokens {
+                    if kept == nil || entry.allTokens >= kept!.allTokens || recounting.contains(source) {
                         days[day, default: [:]][source, default: [:]][model] = entry
                     }
                 }
@@ -275,6 +289,15 @@ public final class UsageArchiveStore: @unchecked Sendable {
 
     private var activity = ActivityMinutes()
 
+    /// Spend per five minutes over the last eight days, from the latest scan.
+    /// Memory only, for the same reason as `recentActivity`.
+    public var recentSpend: RecentSpend {
+        lock.lock(); defer { lock.unlock() }
+        return spend
+    }
+
+    private var spend = RecentSpend()
+
     /// Reads the logs — everything the first time, the last few days after —
     /// and folds them in. Slow on a large log tree; call it off the main actor.
     @discardableResult
@@ -291,13 +314,24 @@ public final class UsageArchiveStore: @unchecked Sendable {
         // whichever side happened to be larger and drop the other.
         var cutoff = min(snapshot.incrementalCutoff() ?? .distantPast, projectCutoff)
         if imported != seenImport { cutoff = .distantPast }
+        let recount = snapshot.needsRecount
+        if recount { cutoff = .distantPast }
+        let full = cutoff == .distantPast
+        // A 7-day quota window reaches past the incremental two days. After
+        // the first pass, unchanged files come from the parse memo.
+        let spendFloor = now.addingTimeInterval(-RecentSpend.horizon)
+        cutoff = min(cutoff, spendFloor)
         let scan = CostEstimator.archiveScan(
-            paths: paths, since: cutoff, now: now, cursorSince: snapshot.cursorScanStart(now: now),
-            antigravitySince: snapshot.antigravityScanStart(now: now))
-        projects.merge(scan.projects, infos: scan.projectRefs, scannedAt: now, full: cutoff == .distantPast)
+            paths: paths, since: cutoff, now: now,
+            cursorSince: min(snapshot.cursorScanStart(now: now), spendFloor),
+            antigravitySince: min(snapshot.antigravityScanStart(now: now), spendFloor))
+        let recounting = recount ? UsageArchive.recountedSources : []
+        projects.merge(scan.projects, infos: scan.projectRefs, scannedAt: now, full: full, recounting: recounting)
         lock.lock()
-        archive.merge(scan.days, scannedAt: now, full: cutoff == .distantPast)
+        archive.merge(scan.days, scannedAt: now, full: full, recounting: recounting)
+        archive.accountingRevision = UsageArchive.currentAccountingRevision
         activity = scan.activity
+        spend = scan.recentSpend
         let copy = archive
         lock.unlock()
         let encoder = JSONEncoder()
@@ -340,7 +374,6 @@ extension UsageArchive {
         guard let yearStart = calendar.date(from: DateComponents(year: year, month: 1, day: 1)),
               let yearEnd = calendar.date(byAdding: .year, value: 1, to: yearStart)
         else { return .empty }
-        var modelSources: [String: CostSource] = [:]
         var result: [UsageDay] = []
         var cursor = yearStart
         while cursor < yearEnd {
@@ -349,13 +382,12 @@ extension UsageArchive {
                 guard let source = CostSource(rawValue: raw) else { continue }
                 for (model, entry) in models {
                     day.bySource[source, default: 0] += entry.allTokens
-                    day.byModel[model, default: 0] += entry.allTokens
+                    day.add(model: model, tokens: entry.allTokens, from: source)
                     day.usd += entry.usd
                     day.input += entry.input
                     day.output += entry.output
                     day.cacheRead += entry.cacheRead
                     day.cacheWrite += entry.cacheWrite
-                    modelSources[model] = source
                 }
             }
             result.append(day)
@@ -366,7 +398,6 @@ extension UsageArchive {
             year: year,
             days: result,
             today: calendar.startOfDay(for: now),
-            modelSources: modelSources,
             scannedAt: lastScan ?? now)
     }
 

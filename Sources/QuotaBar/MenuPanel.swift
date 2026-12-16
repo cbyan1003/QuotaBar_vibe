@@ -117,6 +117,12 @@ final class MenuPanelController {
     private func fill(_ panel: KeyPanel, store: UsageStore) {
         let host = FirstMouseHostingView(rootView: MenuPanelView(store: store))
         host.sizingOptions = []
+        // An opaque hosting layer is what Liquid Glass samples. If it is
+        // solid, the panel draws as a flat card and the desktop never shows
+        // through.
+        host.wantsLayer = true
+        host.layer?.isOpaque = false
+        host.layer?.backgroundColor = NSColor.clear.cgColor
         panel.contentView = host
         round(panel)
     }
@@ -127,6 +133,8 @@ final class MenuPanelController {
     private func round(_ panel: NSPanel) {
         guard let host = panel.contentView else { return }
         host.wantsLayer = true
+        host.layer?.isOpaque = false
+        host.layer?.backgroundColor = NSColor.clear.cgColor
         host.layer?.masksToBounds = true
         host.layer?.cornerRadius = Self.cornerRadius
         host.layer?.cornerCurve = .continuous
@@ -315,14 +323,16 @@ private struct MenuPanelChrome: ViewModifier {
         } else {
             content
                 .background {
-                    ZStack {
-                        Color.clear
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .glassSurface(radius: MenuPanelController.cornerRadius, clear: translucent)
-                        shape.fill(wash(dark: dark))
-                    }
-                    .allowsHitTesting(false)
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .glassSurface(
+                            radius: MenuPanelController.cornerRadius,
+                            tint: wash(dark: dark),
+                            clear: translucent)
+                        .allowsHitTesting(false)
                 }
+                // No `glassGroup()` here: a GlassEffectContainer around the
+                // whole panel draws the glass over the cards and blurs the text.
                 .overlay {
                     // The specular rim: bright where the light catches the
                     // top edge, fading out down the sides.
@@ -341,12 +351,12 @@ private struct MenuPanelChrome: ViewModifier {
 
     private func wash(dark: Bool) -> Color {
         switch (dark, translucent) {
-        // Default is thick enough that text in the window behind does not
-        // read through the cards — the complaint the first glass pass drew.
-        case (true, false): Color.black.opacity(0.55)
-        case (true, true): Color.black.opacity(0.25)
-        case (false, false): Color.white.opacity(0.55)
-        case (false, true): Color.white.opacity(0.22)
+        // A tint inside the glass, not a slab painted over it. The slab is
+        // what made the panel look like a flat card.
+        case (true, false): Color.black.opacity(0.42)
+        case (true, true): Color.black.opacity(0.16)
+        case (false, false): Color.white.opacity(0.34)
+        case (false, true): Color.white.opacity(0.12)
         }
     }
 }

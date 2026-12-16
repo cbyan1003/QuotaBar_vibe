@@ -230,14 +230,14 @@ enum Diagnostics {
             out += "\(ledger.activeDays(.source(item.source))) active days\n"
         }
         for item in ledger.models().prefix(10) {
-            out += "    \(item.model) [\(item.source.displayName)]: \(QuotaFormat.compact(item.tokens))\n"
+            out += "    \(item.key.name) [\(item.key.source.displayName)]: \(QuotaFormat.compact(item.tokens))\n"
         }
         // Each source's own models and last active days, so a source the top
         // ten leaves out can still be checked against the tool it reads.
         for item in ledger.sources {
             out += "\n\(item.source.displayName)\n"
             for model in ledger.models(within: item.source).prefix(8) {
-                out += "    \(model.model): \(QuotaFormat.compact(model.tokens))\n"
+                out += "    \(model.key.name): \(QuotaFormat.compact(model.tokens))\n"
             }
             for day in ledger.days.filter({ ($0.bySource[item.source] ?? 0) > 0 }).suffix(7) {
                 let tokens = QuotaFormat.compact(day.bySource[item.source] ?? 0)

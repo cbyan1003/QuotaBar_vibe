@@ -206,6 +206,26 @@ enum Snapshot {
             ], fetchedAt: referenceDate))
             store.experience.expandedCards = [ProviderID.antigravity.rawValue]
         }
+        // Spend slots are read against the clock, so Claude's sample windows
+        // move from the reference date to now, with a week of sample spend.
+        let now = Date()
+        if case let .loaded(snapshot)? = store.states[.claude] {
+            var moved = snapshot
+            moved.windows = snapshot.windows.map { window in
+                var window = window
+                window.resetsAt = window.resetsAt.map { now.addingTimeInterval($0.timeIntervalSince(referenceDate)) }
+                return window
+            }
+            store.states[.claude] = .loaded(moved)
+        }
+        var spend = RecentSpend(scannedAt: now)
+        for hour in 0..<(7 * 24) where hour % 3 != 1 {
+            let tokens = 400_000 + (hour * 7_919) % 900_000
+            spend.add(
+                usd: Double(tokens) / 1_000_000 * 1.9, tokens: tokens, billable: tokens / 12,
+                at: now.addingTimeInterval(-Double(hour) * 3_600 - 120), source: .claudeCode)
+        }
+        store.recentSpend = spend
         panelPreviewStore = store
         MenuPanelController.shared.configure(store: store)
         MenuPanelController.shared.pinned = true

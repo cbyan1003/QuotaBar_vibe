@@ -241,6 +241,7 @@ public struct CostSummary: Sendable, Equatable {
 public struct ArchiveScan: Sendable {
     public var days: ArchiveDays
     public var activity: ActivityMinutes
+    public var recentSpend = RecentSpend()
     public var projects: ProjectDays = [:]
     public var projectRefs: [String: ProjectRef] = [:]
 }
@@ -293,6 +294,113 @@ public struct ActivityMinutes: Sendable, Equatable {
     }
 }
 
+/// Dollars and tokens per CLI in five-minute slots over the last eight days,
+/// so a quota window that opened at any moment — a 5-hour one, a 7-day one —
+/// can be summed against the logs. In memory only, like `ActivityMinutes`.
+public struct RecentSpend: Sendable, Equatable {
+    public static let horizon: TimeInterval = 8 * 86_400
+    public static let slotSeconds = 300
+
+    public struct Slot: Sendable, Equatable {
+        public var usd: Double = 0
+        public var tokens: Int = 0
+        /// Fresh input plus output.
+        public var billableTokens: Int = 0
+
+        public init(usd: Double = 0, tokens: Int = 0, billableTokens: Int = 0) {
+            self.usd = usd
+            self.tokens = tokens
+            self.billableTokens = billableTokens
+        }
+
+        public func tokens(_ counting: TokenCounting) -> Int {
+            counting == .all ? tokens : billableTokens
+        }
+
+        public var hasData: Bool { usd > 0 || tokens > 0 }
+    }
+
+    /// When the logs behind these slots were read; nil before the first scan.
+    public var scannedAt: Date?
+    /// Slot start (Unix seconds, floored) → CLI → spend.
+    public var slots: [Int: [CostSource: Slot]] = [:]
+
+    public init(scannedAt: Date? = nil) {
+        self.scannedAt = scannedAt
+    }
+
+    static func floor(_ seconds: Int) -> Int {
+        seconds - ((seconds % slotSeconds) + slotSeconds) % slotSeconds
+    }
+
+    public mutating func add(usd: Double, tokens: Int, billable: Int, at date: Date, source: CostSource) {
+        guard usd > 0 || tokens > 0 else { return }
+        let key = Self.floor(Int(date.timeIntervalSince1970.rounded(.down)))
+        var slot = slots[key]?[source] ?? Slot()
+        slot.usd += usd
+        slot.tokens += tokens
+        slot.billableTokens += billable
+        slots[key, default: [:]][source] = slot
+    }
+
+    /// What `source` logged from the slot `start` falls in through `end`.
+    /// The first slot is counted whole: it holds the request that opened the
+    /// window.
+    public func total(for source: CostSource, from start: Date, to end: Date) -> Slot {
+        let first = Self.floor(Int(start.timeIntervalSince1970.rounded(.down)))
+        let last = Int(end.timeIntervalSince1970.rounded(.down))
+        var out = Slot()
+        for (key, sources) in slots where key >= first && key <= last {
+            guard let slot = sources[source] else { continue }
+            out.usd += slot.usd
+            out.tokens += slot.tokens
+            out.billableTokens += slot.billableTokens
+        }
+        return out
+    }
+
+    /// What `source` logged since `window` opened, and what the whole window
+    /// is worth at that rate. Nil for billing cycles and balances, for a
+    /// window that has already reset, and for one longer than the slots reach.
+    /// Also nil for a window scoped to one model or an allowance beside the
+    /// plan: the slots hold the whole CLI, which would overstate it.
+    public func spend(in window: UsageWindow, source: CostSource, now: Date = Date()) -> WindowSpend? {
+        guard window.scope == nil, !window.extra else { return nil }
+        guard let seconds = window.windowSeconds, seconds > 0, let resetsAt = window.resetsAt else { return nil }
+        let opened = resetsAt.addingTimeInterval(-Double(seconds))
+        guard resetsAt > now, opened <= now, Double(seconds) <= Self.horizon else { return nil }
+        return WindowSpend(
+            openedAt: opened,
+            spent: total(for: source, from: opened, to: now),
+            usedPercent: window.usedPercent)
+    }
+}
+
+/// One quota window's local spend, after cc-switch-telemetry's estimated
+/// quota: dollars logged since the window opened, divided by the share of it
+/// used, is roughly what the whole window holds.
+public struct WindowSpend: Sendable, Equatable {
+    public var openedAt: Date
+    public var spent: RecentSpend.Slot
+    public var usedPercent: Double?
+
+    /// Below this the provider's whole-number percentage moves the estimate
+    /// by a tenth or more.
+    public static let minimumPercentForEstimate = 5.0
+
+    public init(openedAt: Date, spent: RecentSpend.Slot, usedPercent: Double?) {
+        self.openedAt = openedAt
+        self.spent = spent
+        self.usedPercent = usedPercent
+    }
+
+    /// Dollars the full window is worth at the rate seen so far.
+    public var estimatedFullUSD: Double? {
+        guard let usedPercent, usedPercent >= Self.minimumPercentForEstimate, spent.usd > 0 else { return nil }
+        return spent.usd / (usedPercent / 100)
+    }
+}
+
 extension CostSource {
     /// The name Quota Run's activity uses for this CLI.
     public var runSource: String {
@@ -333,6 +441,59 @@ private struct TokenEvent {
     /// Copied from another machine. Kept even when the incremental scan is
     /// only looking at the last couple of days of this Mac's own logs.
     var historical = false
+    /// Service tier the request asked for: `fast`, `priority`, `default`.
+    var tier: String? = nil
+}
+
+/// Fast and priority requests bill a fixed multiple of the standard rate.
+/// cc-switch-telemetry's table, pinned to cc-switch 87d966b7, plus the later
+/// GPT-6 models the owner bills at the same 2x: exact model ids and dated
+/// snapshots only, never a guessed alias.
+enum FastTariff {
+    private static let dateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate, .withDashSeparatorInDate]
+        return formatter
+    }()
+
+    /// The tier a request or a log's settings name. Claude writes `speed`,
+    /// Codex `service_tier`; anything else is unknown.
+    static func tier(in settings: [String: Any]) -> String? {
+        switch settings["speed"] as? String {
+        case "fast": return "fast"
+        case "standard": return "default"
+        default: break
+        }
+        guard let tier = settings["service_tier"] as? String,
+              ["auto", "default", "flex", "priority", "fast", "ultrafast", "scale"].contains(tier)
+        else { return nil }
+        return tier
+    }
+
+    /// Input-side and output-side multiples; nil when the tier costs nothing extra.
+    static func factors(model: String, tier: String?) -> (input: Double, output: Double)? {
+        guard tier == "fast" || tier == "priority" else { return nil }
+        let model = model.lowercased()
+        func matches(_ base: String) -> Bool {
+            guard model != base else { return true }
+            guard model.hasPrefix(base) else { return false }
+            let suffix = model.dropFirst(base.count)
+            return suffix.count == 11 && suffix.hasPrefix("-") && dateFormatter.date(from: String(suffix.dropFirst())) != nil
+        }
+        if ["claude-opus-5", "claude-opus-4-8"].contains(model) {
+            return tier == "fast" ? (2, 2) : nil
+        }
+        if ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.1-sol", "gpt-6.2-sol",
+            "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].contains(where: matches)
+        {
+            return (2, 2)
+        }
+        if matches("gpt-5.5") { return (2.5, 2.5) }
+        if ["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "gpt-5.2", "gpt-5.1"].contains(where: matches) {
+            return (2, 2)
+        }
+        return nil
+    }
 }
 
 /// USD per million tokens; `marker` is substring-matched against the logged
@@ -402,11 +563,13 @@ private func rates(for model: String, catalog: PricingCatalog = .shared) -> Rate
 private func cost(of event: TokenEvent) -> Double {
     if let preset = event.presetCost { return preset }
     let r = rates(for: AntigravityUsage.priced(event.model))
-    return (Double(event.input) * r.input
-        + Double(event.output) * r.output
+    let inputSide = Double(event.input) * r.input
         + Double(event.cacheWrite5m) * r.cacheWrite5m
         + Double(event.cacheWrite1h) * r.cacheWrite1h
-        + Double(event.cacheRead) * r.cacheRead) / 1_000_000
+        + Double(event.cacheRead) * r.cacheRead
+    let outputSide = Double(event.output) * r.output
+    let fast = FastTariff.factors(model: event.model, tier: event.tier) ?? (1, 1)
+    return (inputSide * fast.input + outputSide * fast.output) / 1_000_000
 }
 
 private func tokens(of event: TokenEvent) -> Int {
@@ -581,7 +744,6 @@ public enum CostEstimator {
 
         var seen = Set<String>()
         var perDay: [Date: UsageDay] = [:]
-        var modelSources: [String: CostSource] = [:]
         var duplicates = 0
         for event in events {
             if let key = event.dedupeKey {
@@ -592,14 +754,13 @@ public enum CostEstimator {
             var bucket = perDay[day] ?? UsageDay(day: day)
             let count = tokens(of: event)
             bucket.bySource[event.source, default: 0] += count
-            bucket.byModel[event.model, default: 0] += count
+            bucket.add(model: event.model, tokens: count, from: event.source)
             bucket.usd += cost(of: event)
             bucket.input += event.input
             bucket.output += event.output
             bucket.cacheRead += event.cacheRead
             bucket.cacheWrite += event.cacheWrite5m + event.cacheWrite1h
             perDay[day] = bucket
-            modelSources[event.model] = event.source
         }
 
         var days: [UsageDay] = []
@@ -613,7 +774,6 @@ public enum CostEstimator {
             year: year,
             days: days,
             today: calendar.startOfDay(for: now),
-            modelSources: modelSources,
             scannedAt: now,
             deduplicated: duplicates)
     }
@@ -660,6 +820,8 @@ public enum CostEstimator {
         var out: ArchiveDays = [:]
         var activity = ActivityMinutes(scannedAt: now)
         let recent = now.addingTimeInterval(-ActivityMinutes.horizon)
+        var recentSpend = RecentSpend(scannedAt: now)
+        let spendFloor = now.addingTimeInterval(-RecentSpend.horizon)
         let cursorCutoff = cursorSince ?? cutoff
         let antigravityCutoff = antigravitySince ?? cutoff
         // Per day, project, CLI and mode: the day itself, plus the sessions and
@@ -696,6 +858,11 @@ public enum CostEstimator {
             if event.timestamp >= recent, event.timestamp <= now {
                 activity.add(tokens: count, at: event.timestamp, source: event.source)
             }
+            if event.timestamp >= spendFloor, event.timestamp <= now {
+                recentSpend.add(
+                    usd: fresh.usd, tokens: count, billable: event.input + event.output,
+                    at: event.timestamp, source: event.source)
+            }
 
             // Cursor's usage events name a model and a cost, not a directory.
             // Folding them into "unknown" would invent a project that owns
@@ -726,7 +893,7 @@ public enum CostEstimator {
                 }
             }
         }
-        return ArchiveScan(days: out, activity: activity, projects: projects, projectRefs: refs)
+        return ArchiveScan(days: out, activity: activity, recentSpend: recentSpend, projects: projects, projectRefs: refs)
     }
 
     /// How many files the parse memo holds; for the tests.
@@ -800,7 +967,8 @@ public enum CostEstimator {
                     presetCost: nil,
                     cwd: intern(obj["cwd"] as? String),
                     mode: CodingMode.claude(entrypoint: obj["entrypoint"] as? String),
-                    session: intern(obj["sessionId"] as? String ?? fileSession)))
+                    session: intern(obj["sessionId"] as? String ?? fileSession),
+                    tier: FastTariff.tier(in: usage)))
             }
             return out
         }
@@ -818,12 +986,17 @@ public enum CostEstimator {
             var repository: String?
             var mode = CodingMode.cli
             var session = url.deletingPathExtension().lastPathComponent
+            // A forked session's file starts with its own record, then repeats
+            // its parent's; settings apply when they name the first.
+            var thread: String?
+            var tier: String?
+            var previous: (total: NSDictionary?, last: NSDictionary)?
             streamLines(url) { line in
                 let head = line.count > Markers.codexHeadBytes
                     ? UnsafeRawBufferPointer(rebasing: line[0..<Markers.codexHeadBytes])
                     : line
                 return contains(head, Markers.turnContext) || contains(head, Markers.tokenCount)
-                    || contains(head, Markers.sessionMeta)
+                    || contains(head, Markers.sessionMeta) || contains(head, Markers.threadSettings)
             } handle: { line in
                 guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
                 else { return }
@@ -833,18 +1006,38 @@ public enum CostEstimator {
                     cwd = payload["cwd"] as? String ?? cwd
                     repository = (payload["git"] as? [String: Any])?["repository_url"] as? String ?? repository
                     mode = CodingMode.codex(originator: payload["originator"] as? String, source: payload["source"] as? String)
-                    if let id = payload["id"] as? String { session = id }
+                    if let id = payload["id"] as? String {
+                        session = id
+                        if thread == nil { thread = id }
+                    }
                     return
                 }
                 if type == "turn_context" {
                     if let directory = payload["cwd"] as? String { cwd = directory }
                     if let model = payload["model"] as? String { currentModel = model }
+                    if payload["service_tier"] != nil { tier = FastTariff.tier(in: payload) }
+                    return
+                }
+                if type == "event_msg", payload["type"] as? String == "thread_settings_applied" {
+                    if let id = payload["thread_id"] as? String, id == thread,
+                       let settings = payload["thread_settings"] as? [String: Any]
+                    {
+                        tier = FastTariff.tier(in: settings)
+                    }
                     return
                 }
                 guard type == "event_msg", payload["type"] as? String == "token_count",
                       let info = payload["info"] as? [String: Any],
                       let last = info["last_token_usage"] as? [String: Any]
                 else { return }
+
+                // A rate-limit refresh re-sends the last snapshot under a new
+                // timestamp. The running total has not moved, so nothing new
+                // was used.
+                let total = info["total_token_usage"] as? NSDictionary
+                let snapshot = (total: total, last: last as NSDictionary)
+                defer { previous = snapshot }
+                if let total, let previous, previous.total == total, previous.last == snapshot.last { return }
 
                 // Codex reports `input_tokens` inclusive of `cached_input_tokens`;
                 // billing the full figure *and* the cached figure double-charges
@@ -868,7 +1061,8 @@ public enum CostEstimator {
                     cwd: cwd,
                     repositoryURL: repository,
                     mode: mode,
-                    session: session))
+                    session: session,
+                    tier: tier))
             }
             return out
         }
@@ -1073,6 +1267,7 @@ public enum CostEstimator {
         static let turnContext = Array("turn_context".utf8)
         static let tokenCount = Array("token_count".utf8)
         static let sessionMeta = Array("session_meta".utf8)
+        static let threadSettings = Array("thread_settings_applied".utf8)
 
         /// Codex writes `"type"` near the start of every record, while the bulk
         /// of the file is enormous tool-output lines. Measured over a real

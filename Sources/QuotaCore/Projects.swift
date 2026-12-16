@@ -313,13 +313,16 @@ public struct ProjectArchive: Codable, Equatable, Sendable {
 
     public init() {}
 
-    public mutating func merge(_ fresh: ProjectDays, infos: [String: ProjectRef], scannedAt: Date, full: Bool) {
+    /// `recounting` as for `UsageArchive.merge`.
+    public mutating func merge(
+        _ fresh: ProjectDays, infos: [String: ProjectRef], scannedAt: Date, full: Bool, recounting: Set<String> = [])
+    {
         for (day, projectsOnDay) in fresh {
             for (project, sources) in projectsOnDay {
                 for (source, modes) in sources {
                     for (mode, entry) in modes {
                         let kept = days[day]?[project]?[source]?[mode]
-                        if kept == nil || entry.allTokens >= kept!.allTokens {
+                        if kept == nil || entry.allTokens >= kept!.allTokens || recounting.contains(source) {
                             days[day, default: [:]][project, default: [:]][source, default: [:]][mode] = entry
                         }
                     }
@@ -606,9 +609,9 @@ public final class ProjectArchiveStore: @unchecked Sendable {
         return archive
     }
 
-    func merge(_ days: ProjectDays, infos: [String: ProjectRef], scannedAt: Date, full: Bool) {
+    func merge(_ days: ProjectDays, infos: [String: ProjectRef], scannedAt: Date, full: Bool, recounting: Set<String> = []) {
         lock.lock()
-        archive.merge(days, infos: infos, scannedAt: scannedAt, full: full)
+        archive.merge(days, infos: infos, scannedAt: scannedAt, full: full, recounting: recounting)
         let copy = archive
         lock.unlock()
         let encoder = JSONEncoder()
