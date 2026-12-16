@@ -209,4 +209,64 @@ public struct UsageLedger: Sendable, Equatable {
         }
         return out
     }
+
+    /// Each calendar month of `year`, January through the month `today` falls
+    /// in. A later month is left out; a month with no traffic stays, so June
+    /// still lines up beside July. Days after `today` do not count.
+    public func months(calendar: Calendar = .current) -> [UsageMonth] {
+        guard year > 0 else { return [] }
+        let todayYear = calendar.component(.year, from: today)
+        let lastMonth: Int
+        if todayYear > year {
+            lastMonth = 12
+        } else if todayYear == year {
+            lastMonth = calendar.component(.month, from: today)
+        } else {
+            return []
+        }
+        return (1...lastMonth).map { month in
+            var tokens = 0
+            var usd = 0.0
+            var active = 0
+            var bySource: [CostSource: Int] = [:]
+            for day in days
+            where calendar.component(.year, from: day.day) == year
+                && calendar.component(.month, from: day.day) == month
+                && day.day <= today
+            {
+                let count = day.tokens
+                if count > 0 { active += 1 }
+                tokens += count
+                usd += day.usd
+                for (source, count) in day.bySource where count > 0 {
+                    bySource[source, default: 0] += count
+                }
+            }
+            let split = bySource
+                .sorted { $0.value > $1.value }
+                .map { UsageMonthSource(source: $0.key, tokens: $0.value) }
+            return UsageMonth(month: month, tokens: tokens, usd: usd, activeDays: active, bySource: split)
+        }
+    }
+}
+
+/// One calendar month of the usage ledger.
+public struct UsageMonth: Sendable, Equatable, Identifiable {
+    public var month: Int
+    public var tokens: Int
+    public var usd: Double
+    public var activeDays: Int
+    /// CLIs that logged the month, largest first.
+    public var bySource: [UsageMonthSource]
+    public var id: Int { month }
+}
+
+public struct UsageMonthSource: Sendable, Equatable, Hashable {
+    public var source: CostSource
+    public var tokens: Int
+
+    public init(source: CostSource, tokens: Int) {
+        self.source = source
+        self.tokens = tokens
+    }
 }

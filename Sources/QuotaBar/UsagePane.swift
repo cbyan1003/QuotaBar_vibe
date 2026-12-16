@@ -56,6 +56,7 @@ struct UsagePane: View {
         if !store.logsReady || !store.ledger.hasData {
             placeholder
         } else {
+            MonthlyUsageCard(ledger: store.ledger)
             switch tab {
             case .heatmap: HeatmapCards(ledger: store.ledger)
             case .volume: VolumeCards(ledger: store.ledger)
@@ -577,6 +578,106 @@ private struct ModelList: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+}
+
+// MARK: - Months
+
+/// One column per month of this year, through the current month. Height is
+/// that month against the busiest one; colour is the CLI that logged it.
+private struct MonthlyUsageCard: View {
+    let ledger: UsageLedger
+
+    private var rows: [UsageMonth] { ledger.months() }
+    private var peak: Int { max(1, rows.map(\.tokens).max() ?? 1) }
+
+    var body: some View {
+        SettingsCard(
+            L10n.t("By month", "按月用量"),
+            help: L10n.t(
+                "Tokens each month of this year, through today. The tallest bar is the busiest month. Colour is the CLI.",
+                "今年到今天为止，每个月的 token。最高的柱子是用量最大的月份，颜色是对应的工具。"))
+        {
+            if rows.isEmpty {
+                Text(L10n.t("No usage in this range.", "这段时间没有用量。"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(alignment: .bottom, spacing: 4) {
+                    ForEach(rows) { row in
+                        column(row)
+                    }
+                }
+            }
+        }
+    }
+
+    private func column(_ row: UsageMonth) -> some View {
+        let current = Calendar.current.component(.month, from: ledger.today) == row.month
+            && Calendar.current.component(.year, from: ledger.today) == ledger.year
+        let height = barHeight(row)
+        return VStack(spacing: 6) {
+            ZStack(alignment: .bottom) {
+                Color.clear.frame(height: 100)
+                VStack(spacing: 4) {
+                    Text(row.tokens > 0 ? QuotaFormat.compact(row.tokens) : "—")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .foregroundStyle(row.tokens > 0 ? Color.primary.opacity(0.7) : Color.primary.opacity(0.28))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    bars(row, height: height)
+                }
+            }
+            Text(monthName(row.month))
+                .font(.system(size: 10, weight: current ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(current ? Color.primary : Color.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .help(detail(row))
+    }
+
+    /// 4pt for a quiet month, up to 72 for the busiest, so June still reads beside October.
+    private func barHeight(_ row: UsageMonth) -> CGFloat {
+        guard row.tokens > 0 else { return 2 }
+        return max(4, 72 * CGFloat(row.tokens) / CGFloat(peak))
+    }
+
+    private func bars(_ row: UsageMonth, height: CGFloat) -> some View {
+        Group {
+            if row.tokens == 0 || row.bySource.isEmpty {
+                Capsule()
+                    .fill(Design.track)
+                    .frame(width: 18, height: height)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(row.bySource.reversed(), id: \.source) { item in
+                        item.source.color
+                            .frame(height: max(1, height * CGFloat(item.tokens) / CGFloat(row.tokens)))
+                    }
+                }
+                .frame(width: 18)
+                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+            }
+        }
+    }
+
+    private func monthName(_ month: Int) -> String {
+        let english = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let index = month - 1
+        guard english.indices.contains(index) else { return "\(month)" }
+        return L10n.t(english[index], "\(month)月")
+    }
+
+    private func detail(_ row: UsageMonth) -> String {
+        let name = monthName(row.month)
+        guard row.tokens > 0 else { return L10n.t("\(name): no activity", "\(name)：没有用量") }
+        let split = row.bySource
+            .map { "\($0.source.displayName) \(QuotaFormat.compact($0.tokens))" }
+            .joined(separator: " · ")
+        return L10n.t(
+            "\(name): \(QuotaFormat.compact(row.tokens)) tokens · \(QuotaFormat.usd(row.usd)) · \(row.activeDays) active days. \(split)",
+            "\(name)：\(QuotaFormat.compact(row.tokens)) token · \(QuotaFormat.usd(row.usd)) · \(row.activeDays) 个活跃日。\(split)")
     }
 }
 

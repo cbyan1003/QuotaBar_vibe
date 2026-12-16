@@ -51,8 +51,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
             L10n.t("Which services to track, and how each one signs in.",
                    "要跟踪哪些服务，以及每个服务如何登录。")
         case .usage:
-            L10n.t("Tokens from this Mac's CLI session logs: a year grid and the figures behind it.",
-                   "本机 CLI 会话日志里的 token 用量：全年热力图，以及各周期的数据量。")
+            L10n.t("Tokens from this Mac's CLI session logs: a year grid, each month, and the figures behind it.",
+                   "本机 CLI 会话日志里的 token 用量：全年热力图、每个月，以及各周期的数据量。")
         case .projects:
             L10n.t("Where the tokens went: each repository, CLI and way of working.",
                    "token 用在了哪个项目：每个仓库、每个工具、每种编程方式。")
