@@ -33,8 +33,8 @@ final class AntigravityAccountsTests: XCTestCase {
         }
     }
 
-    private func signIn(_ email: String, access: String = "ya29.a", refresh: String = "1//r", expiresIn: TimeInterval = 3600) -> String {
-        let json: [String: Any] = [
+    private func signIn(_ email: String, access: String = "ya29.a", refresh: String = "1//r", expiresIn: TimeInterval = 3600, unified: Bool = false) -> String {
+        var json: [String: Any] = [
             "token": [
                 "access_token": access,
                 "token_type": "Bearer",
@@ -46,15 +46,16 @@ final class AntigravityAccountsTests: XCTestCase {
             "id_token_email": email,
             "writer_id": "w",
         ]
+        if unified { json["unified"] = true }
         let data = try! JSONSerialization.data(withJSONObject: json)
         return "go-keyring-base64:" + data.base64EncodedString()
     }
 
-    private func vault(_ live: FakeLive, storage: MemoryCredentialStorage = MemoryCredentialStorage(),
+    private func vault(_ live: FakeLive, unified: FakeLive = FakeLive(nil), storage: MemoryCredentialStorage = MemoryCredentialStorage(),
                        refresher: @escaping @Sendable (String) async throws -> AntigravityTokenRefresh.Tokens = { _ in
                            XCTFail("no renewal expected"); return .init(accessToken: "", refreshToken: nil, expiresIn: 0)
                        }) -> AntigravityAccountVault {
-        AntigravityAccountVault(live: live, storage: storage, geminiDirectory: gemini, appSupport: appSupport, refresher: refresher)
+        AntigravityAccountVault(live: live, unifiedLive: unified, storage: storage, geminiDirectory: gemini, appSupport: appSupport, refresher: refresher)
     }
 
     func testTheKeychainSecretSaysWhoItIs() throws {
@@ -111,6 +112,51 @@ final class AntigravityAccountsTests: XCTestCase {
         let writes = live.writes
         try await vault.switchTo("a@example.com", now: now)
         XCTAssertEqual(live.writes, writes)
+    }
+
+    /// 2.43's unified sign-in: its own item and files, and the older ones
+    /// left behind with whoever was signed in before.
+    func testTheUnifiedSignInIsReadAndSwitchedInItsOwnPlace() async throws {
+        FileManager.default.createFile(atPath: gemini.appendingPathComponent("antigravity-unified-session").path, contents: Data())
+        let cli = gemini.appendingPathComponent("antigravity-cli")
+        try FileManager.default.createDirectory(at: cli, withIntermediateDirectories: true)
+        let oldCopy = cli.appendingPathComponent("antigravity-oauth-token")
+        let newCopy = cli.appendingPathComponent("antigravity-oauth-token-unified")
+        for url in [oldCopy, newCopy] { try "{}".write(to: url, atomically: true, encoding: .utf8) }
+
+        let old = FakeLive(signIn("stale@example.com"))
+        let unified = FakeLive(signIn("a@example.com", access: "ya29.A", unified: true))
+        let vault = vault(old, unified: unified)
+        let first = await vault.current()
+        XCTAssertEqual(first?.email, "a@example.com", "not the one the older item still names")
+        try await vault.saveCurrent(now: now)
+        unified.secret = signIn("b@example.com", unified: true)
+
+        try await vault.switchTo("a@example.com", now: now)
+
+        let signedIn = await vault.current()
+        XCTAssertEqual(signedIn?.email, "a@example.com")
+        XCTAssertEqual(signedIn?.isUnified, true)
+        XCTAssertEqual(old.writes, 0)
+        XCTAssertEqual(try String(contentsOf: oldCopy, encoding: .utf8), "{}")
+        XCTAssertEqual(AntigravitySignIn(json: try Data(contentsOf: newCopy))?.email, "a@example.com")
+        let ids = await vault.accounts().map(\.id)
+        XCTAssertEqual(ids, ["a@example.com", "b@example.com"], "the account left is kept")
+    }
+
+    func testAnAccountKeptFromTheOlderSignInIsRefusedNotWritten() async throws {
+        let old = FakeLive(signIn("a@example.com"))
+        let unified = FakeLive(signIn("b@example.com", unified: true))
+        let vault = vault(old, unified: unified)
+        try await vault.saveCurrent(now: now)
+        FileManager.default.createFile(atPath: gemini.appendingPathComponent("antigravity-unified-session").path, contents: Data())
+        do {
+            try await vault.switchTo("a@example.com", now: now)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? AntigravityAccountError, .savedForOtherSignIn(email: "a@example.com"))
+        }
+        XCTAssertEqual(old.writes + unified.writes, 0)
     }
 
     func testNoFileCopyIsCreatedWhereTheAppLeftNone() async throws {

@@ -10,14 +10,19 @@ public protocol AntigravityLiveSignIn: Sendable {
     func write(_ secret: String) -> Bool
 }
 
-/// The login keychain's `gemini` / `antigravity` item, through
+/// The login keychain's `gemini` / `antigravity` item (or, for the unified
+/// sign-in, `antigravity-unified`), through
 /// `/usr/bin/security` as go-keyring does: the item trusts that tool, so it
 /// is read and updated without a prompt. The secret goes in on stdin
 /// (`security -i`), never in arguments `ps` would show.
 public struct KeychainLiveSignIn: AntigravityLiveSignIn {
-    public init() {}
+    static let unifiedAccount = "antigravity-unified"
 
-    public func read() -> String? { LocalCredentials.antigravityKeychainSecret() }
+    let account: String
+
+    public init(unified: Bool = false) { account = unified ? Self.unifiedAccount : "antigravity" }
+
+    public func read() -> String? { LocalCredentials.antigravityKeychainSecret(account: account) }
 
     public func write(_ secret: String) -> Bool {
         // One command per line; base64 has no quote, backslash or newline.
@@ -30,7 +35,7 @@ public struct KeychainLiveSignIn: AntigravityLiveSignIn {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { return false }
-        let line = "add-generic-password -U -s \"gemini\" -a \"antigravity\" -w \"\(secret)\"\n"
+        let line = "add-generic-password -U -s \"gemini\" -a \"\(account)\" -w \"\(secret)\"\n"
         input.fileHandleForWriting.write(Data(line.utf8))
         try? input.fileHandleForWriting.close()
         process.waitUntilExit()
@@ -46,6 +51,7 @@ public actor AntigravityAccountVault {
     public static let shared = AntigravityAccountVault()
 
     let live: AntigravityLiveSignIn
+    let unifiedLive: AntigravityLiveSignIn
     let storage: CredentialStorage
     /// `~/.gemini`, where the app may also leave a copy of the sign-in.
     let geminiDirectory: URL
@@ -60,6 +66,7 @@ public actor AntigravityAccountVault {
 
     public init(
         live: AntigravityLiveSignIn = KeychainLiveSignIn(),
+        unifiedLive: AntigravityLiveSignIn = KeychainLiveSignIn(unified: true),
         storage: CredentialStorage = KeychainStorage(),
         geminiDirectory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini"),
         appSupport: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -67,15 +74,26 @@ public actor AntigravityAccountVault {
         refresher: @escaping @Sendable (String) async throws -> AntigravityTokenRefresh.Tokens = AntigravityTokenRefresh.refresh)
     {
         self.live = live
+        self.unifiedLive = unifiedLive
         self.storage = storage
         self.geminiDirectory = geminiDirectory
         self.appSupport = appSupport
         self.refresher = refresher
     }
 
+    /// Whether Antigravity is on its unified sign-in: 2.43 leaves the empty
+    /// file `~/.gemini/antigravity-unified-session`, and from then on reads
+    /// `antigravity-unified` and never the older item. That one can linger
+    /// with an account signed out long ago, so it is not a fallback.
+    private var usesUnifiedSignIn: Bool {
+        FileManager.default.fileExists(atPath: geminiDirectory.appendingPathComponent("antigravity-unified-session").path)
+    }
+
+    private var activeLive: AntigravityLiveSignIn { usesUnifiedSignIn ? unifiedLive : live }
+
     /// The account Antigravity is signed in as.
     public func current() -> AntigravitySignIn? {
-        live.read().flatMap(AntigravitySignIn.init(keychainSecret:))
+        activeLive.read().flatMap(AntigravitySignIn.init(keychainSecret:))
     }
 
     public func accounts() -> [AntigravityAccount] {
@@ -116,8 +134,13 @@ public actor AntigravityAccountVault {
         guard let target = stored(id) else { throw AntigravityAccountError.notSaved }
         let leaving = current()
         if leaving?.id == id { return }
+        // Before anything is written: in the wrong place it would change
+        // nothing, and look as if it had.
+        guard target.isUnified == usesUnifiedSignIn else {
+            throw AntigravityAccountError.savedForOtherSignIn(email: target.email)
+        }
         if let leaving { try keep(leaving, plan: nil, now: now) }
-        guard live.write(target.keychainSecret) else { throw AntigravityAccountError.keychain }
+        guard activeLive.write(target.keychainSecret) else { throw AntigravityAccountError.keychain }
         try writeFileCopy(target)
         clearUserCaches()
         recordLastLogin(target.email)
@@ -194,7 +217,7 @@ public actor AntigravityAccountVault {
             ?? signIn.json
         // The app's, and the `agy` CLI's own when it has written one.
         for name in ["jetski-standalone-oauth-token", "antigravity-cli/antigravity-oauth-token"] {
-            let url = geminiDirectory.appendingPathComponent(name)
+            let url = geminiDirectory.appendingPathComponent(signIn.isUnified ? name + "-unified" : name)
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
             try Self.writeOwnerOnly(pretty, to: url)
         }

@@ -34,6 +34,9 @@ public struct AntigravitySignIn: Sendable, Equatable {
     public let accessToken: String
     public let refreshToken: String?
     public let expiry: Date?
+    /// Written by the unified sign-in, which 2.43 keeps apart from the
+    /// older one. Neither is read in the other's place.
+    public let isUnified: Bool
 
     public var id: String { email.lowercased() }
 
@@ -49,6 +52,7 @@ public struct AntigravitySignIn: Sendable, Equatable {
         self.accessToken = access
         self.refreshToken = (token["refresh_token"] as? String)?.agNonEmpty
         self.expiry = LocalCredentials.parseFlexibleISO(token["expiry"] as? String)
+        self.isUnified = root["unified"] as? Bool ?? false
     }
 
     static let keychainPrefix = "go-keyring-base64:"
@@ -100,6 +104,9 @@ public enum AntigravityAccountError: LocalizedError, Equatable {
     case keychain
     case writeFailed(String)
     case signInAgain(email: String?)
+    /// Kept from the sign-in Antigravity used before (or after) it changed
+    /// how it signs in; the app would not read it.
+    case savedForOtherSignIn(email: String)
     /// The installed app's OAuth client could not be found, so a kept
     /// account's token cannot be renewed to read its quota.
     case noClient
@@ -118,6 +125,10 @@ public enum AntigravityAccountError: LocalizedError, Equatable {
             L10n.t(
                 "\(email ?? "This account")'s saved sign-in no longer works. Sign in to it in Antigravity and save it again.",
                 "\(email.map { "\($0) " } ?? "这个账号")保存的登录已失效。在 Antigravity 里重新登录它，再保存一次。")
+        case let .savedForOtherSignIn(email):
+            L10n.t(
+                "\(email) was saved before Antigravity changed how it signs in, so that copy can't be used. Sign in to it once in Antigravity and save it here again. Nothing was switched.",
+                "\(email) 是在 Antigravity 更换登录方式之前保存的，这份登录已经用不了。在 Antigravity 里重新登录一次这个账号，再回来保存。这次没有切换。")
         case .noClient:
             L10n.t(
                 "Couldn't find Antigravity's sign-in client in the installed app, so this account's quota can't be read until you switch to it.",

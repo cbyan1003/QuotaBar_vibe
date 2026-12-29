@@ -39,6 +39,10 @@ public struct AntigravityProvider: QuotaProvider {
     /// sign-in, so the next card read is the account just written.
     public static func invalidateCLICache() { AntigravityCLI.invalidate() }
 
+    /// The address the open app says it is signed in as, for checking that a
+    /// switch took. Nil while it is closed or still starting.
+    public static func signedInAccount() async -> String? { await AntigravityLocal.identity().account }
+
     /// Neither the CLI nor the open app answered. A saved sign-in is not a
     /// third way in.
     static func failure(cli: AntigravityCLI.Reading, local: AntigravityLocal.Reading) -> ProviderError {

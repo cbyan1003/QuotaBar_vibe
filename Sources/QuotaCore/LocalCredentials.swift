@@ -891,9 +891,9 @@ public enum LocalCredentials {
     /// The keychain item is written by go-keyring, which goes through
     /// `/usr/bin/security`; the item trusts that tool, so reading it the same
     /// way asks nothing of the owner — measured on Antigravity 2.14.0.
-    static func antigravityKeychainSecret() -> String? {
+    static func antigravityKeychainSecret(account: String = "antigravity") -> String? {
         guard let result = ToolRunner.run(
-            "/usr/bin/security", ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], timeout: 5),
+            "/usr/bin/security", ["find-generic-password", "-s", "gemini", "-a", account, "-w"], timeout: 5),
             result.status == 0
         else { return nil }
         let secret = String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

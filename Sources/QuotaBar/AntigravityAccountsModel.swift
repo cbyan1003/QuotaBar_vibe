@@ -125,8 +125,22 @@ extension UsageStore {
                     : L10n.t(
                         "Antigravity will sign in as \(name) when you next open it. Conversations are shared by every account.",
                         "下次打开 Antigravity 时会以 \(name) 登录。会话记录所有账号共用。")
-                // The new server takes a moment to start.
+                // The new server takes a moment to start. Then it is asked
+                // who it is: the sign-in was written, but only the app can
+                // say it was taken up.
                 try? await Task.sleep(for: .seconds(4))
+                if reloaded {
+                    var account = await AntigravityProvider.signedInAccount()
+                    for _ in 0..<3 where account == nil {
+                        try? await Task.sleep(for: .seconds(3))
+                        account = await AntigravityProvider.signedInAccount()
+                    }
+                    if let account, account.lowercased() != id {
+                        antigravitySwitchNotice = L10n.t(
+                            "Antigravity did not take the switch to \(name) and is still on another account. Quit and reopen it; if that doesn't help, sign in to \(name) there and save it again.",
+                            "Antigravity 没有切换到 \(name)，仍在使用另一个账号。先退出并重新打开它；如果还不行，在里面重新登录 \(name) 再保存一次。")
+                    }
+                }
                 refresh(.antigravity)
             } catch {
                 antigravitySwitchNotice = error.localizedDescription
