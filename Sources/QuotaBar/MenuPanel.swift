@@ -105,7 +105,9 @@ final class MenuPanelController {
         panel.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // The glass casts its own. A window shadow is cut from the content's
+        // outline once, and would stay behind as the cards scroll.
+        panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
         panel.animationBehavior = .none
@@ -290,73 +292,30 @@ private struct PanelHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// The menu panel's shell: one pane of Liquid Glass that follows the system
-/// appearance — light glass by day, dark by night — with the cards as
-/// platters on it (`menuGlassCard`).
-///
-/// The wash over the glass is what keeps the figures readable over a busy
-/// wallpaper. "Translucent" trades some of it away: clear glass and a thinner
-/// wash, so more of the desktop comes through. The clip is what rounds the
-/// window: the glass shape alone does not mask the scroll view. Snapshots
-/// keep a flat fill (see `glassDisabled`).
+/// The menu panel's shell. On screen there is none: the cards and the footer
+/// are separate pieces of Liquid Glass over the desktop (`menuGlassCard`), and
+/// a pane behind them would leave them only itself to refract. Off-screen
+/// renders cannot draw glass, so they get a flat ground to sit on.
 private struct MenuPanelChrome: ViewModifier {
     @Environment(\.glassDisabled) private var disabled
     @Environment(\.colorScheme) private var scheme
-    var translucent: Bool
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: MenuPanelController.cornerRadius, style: .continuous)
-        let dark = scheme == .dark
         if disabled {
+            let shape = RoundedRectangle(cornerRadius: MenuPanelController.cornerRadius, style: .continuous)
             content
                 .background {
                     shape.fill(
                         LinearGradient(
-                            colors: dark
+                            colors: scheme == .dark
                                 ? [Color(hex: "1A1B1F"), Color(hex: "0E0F12")]
                                 : [Color(hex: "F7F7F8"), Color(hex: "ECECEE")],
                             startPoint: .top,
                             endPoint: .bottom))
                 }
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
                 .clipShape(shape)
         } else {
             content
-                .background {
-                    Color.clear
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .glassSurface(
-                            radius: MenuPanelController.cornerRadius,
-                            tint: wash(dark: dark),
-                            clear: translucent)
-                        .allowsHitTesting(false)
-                }
-                // No `glassGroup()` here: a GlassEffectContainer around the
-                // whole panel draws the glass over the cards and blurs the text.
-                .overlay {
-                    // The specular rim: bright where the light catches the
-                    // top edge, fading out down the sides.
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: dark
-                                ? [Color.white.opacity(0.32), Color.white.opacity(0.05)]
-                                : [Color.white.opacity(0.9), Color.black.opacity(0.06)],
-                            startPoint: .top,
-                            endPoint: .bottom),
-                        lineWidth: 0.75)
-                }
-                .clipShape(shape)
-        }
-    }
-
-    private func wash(dark: Bool) -> Color {
-        switch (dark, translucent) {
-        // A tint inside the glass, not a slab painted over it. The slab is
-        // what made the panel look like a flat card.
-        case (true, false): Color.black.opacity(0.42)
-        case (true, true): Color.black.opacity(0.16)
-        case (false, false): Color.white.opacity(0.34)
-        case (false, true): Color.white.opacity(0.12)
         }
     }
 }
@@ -418,7 +377,8 @@ struct MenuPanelView: View {
                 })
         }
         .frame(width: MenuPanelController.width)
-        .modifier(MenuPanelChrome(translucent: store.experience.panelTranslucent))
+        .modifier(MenuPanelChrome())
+        .environment(\.menuGlassClear, store.experience.panelTranslucent)
         .overlay(alignment: .bottom) {
             if let notice = store.copiedNotice {
                 TransientPill(symbol: "checkmark.circle.fill", text: notice)
@@ -431,7 +391,7 @@ struct MenuPanelView: View {
         .honoursReducedMotion()
     }
 
-    private var cardSpacing: CGFloat { store.experience.panelDensity == .compact ? 8 : 10 }
+    private var cardSpacing: CGFloat { store.experience.panelDensity == .compact ? 6 : 8 }
 
     private var cards: some View {
                 VStack(spacing: cardSpacing) {
@@ -464,7 +424,7 @@ struct MenuPanelView: View {
                         HiddenProvidersNote(store: store, hidden: hidden)
                     }
                 }
-                .padding(10)
+                .padding(8)
                 .onPreferenceChange(CardHeightsKey.self) { cardHeights = $0 }
                 .onChange(of: holdingCard) { _, holding in
                     if !holding { finishReorder() }
@@ -573,6 +533,7 @@ struct MenuPanelView: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 120)
+        .menuGlassCard()
     }
 }
 
@@ -655,7 +616,7 @@ private struct UpdateBanner: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .menuGlassCard()
     }
 }
 
@@ -663,6 +624,8 @@ private struct UpdateBanner: View {
 
 private struct PanelFooter: View {
     @ObservedObject var store: UsageStore
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.menuGlassClear) private var clear
 
     private var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String).map { "QuotaBar \($0)" } ?? "QuotaBar"
@@ -670,7 +633,6 @@ private struct PanelFooter: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
             HStack(spacing: 8) {
                 BreathingDot(active: store.failingProviders.isEmpty, color: store.failingProviders.isEmpty ? Palette.live : Palette.amber, pulse: store.tick)
                 // One line: the version, then when the next automatic refresh is.
@@ -693,12 +655,20 @@ private struct PanelFooter: View {
                 OptionsMenuButton(store: store)
                     .frame(width: 22, height: 22)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.leading, 16)
+            .padding(.trailing, 10)
+            .frame(height: 40)
         }
-        // A faint band on the glass rather than an opaque strip, so the
-        // footer reads as part of the same pane in either appearance.
-        .background(Color.primary.opacity(0.035))
+        // A capsule of its own, below the cards and clear of their scrolling.
+        // Glass this small picks light or dark by what is behind it, not by
+        // the appearance; the fill keeps white ink off light glass.
+        .background(Capsule().fill(scheme == .dark ? Color.black.opacity(clear ? 0.25 : 0.45) : .clear))
+        .glassSurface(
+            radius: 20,
+            tint: MenuGlassCard.wash(dark: scheme == .dark, clear: clear),
+            clear: clear)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
     }
 
     /// Refreshes everything — every provider, the status pages and the logs
@@ -874,7 +844,8 @@ struct HiddenProvidersNote: View {
             .fixedSize()
         }
         .foregroundStyle(Color.primary.opacity(0.5))
-        .padding(.horizontal, 6)
-        .padding(.top, 2)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .menuGlassCard()
     }
 }

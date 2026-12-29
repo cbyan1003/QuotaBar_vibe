@@ -1079,6 +1079,34 @@ enum Snapshot {
         FileHandle.standardOutput.write(Data("Wrote the projects pane to \(base.path)\n".utf8))
     }
 
+    /// `QuotaBar --usage-preview [dir]`: the Usage pane's Volume tab over this
+    /// Mac's own archive, off-screen, in both languages and both appearances.
+    /// Reads the archive; writes only the PNGs.
+    static func usagePreview(directory: String) {
+        let base = URL(fileURLWithPath: directory)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let archive = UsageArchiveStore.shared.current
+        let store = makeStore(selected: nil)
+        store.archive = archive
+        store.ledger = archive.ledger()
+        for language in [L10n.Language.zhHans, .en] {
+            L10n.override = language
+            let suffix = language == .en ? "en" : "zh"
+            for dark in [false, true] {
+                write(
+                    VStack(alignment: .leading, spacing: Design.space3) { UsagePane(store: store, tab: .volume) }
+                        .environment(\.glassDisabled, true)
+                        .frame(width: 612)
+                        .padding(Design.space4),
+                    to: base,
+                    name: "usage-volume-\(suffix)\(dark ? "-dark" : "")",
+                    dark: dark)
+            }
+        }
+        L10n.override = ConfigStore.shared.language
+        FileHandle.standardOutput.write(Data("Wrote the usage pane to \(base.path)\n".utf8))
+    }
+
     private static func write(
         _ view: some View,
         to directory: URL,

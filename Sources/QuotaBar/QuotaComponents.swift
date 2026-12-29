@@ -61,54 +61,81 @@ extension AnyTransition {
 /// and copied images. The live panel uses `menuGlassCard()`.
 struct MenuCardBackground: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
+        RoundedRectangle(cornerRadius: MenuPanelController.cornerRadius, style: .continuous)
             .fill(Color.primary.opacity(0.06))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: MenuPanelController.cornerRadius, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
     }
 }
 
-/// A menu-panel card: a platter on the panel's Liquid Glass, the way Control
-/// Center's modules sit on theirs. The glass is the panel's; a card that was
-/// a second lens needed a dark wash to stay readable, and the wash is what
-/// made the panel read as a black block. The platter is a faint lift — white
-/// on light glass, a touch of white on dark — with a specular top edge, so
-/// it follows the appearance on its own.
-private struct MenuGlassCard: ViewModifier {
+/// A menu-panel card: a Liquid Glass module of its own, floating over the
+/// desktop the way Control Center's do. There is no pane behind it — glass
+/// on glass is what turned the cards into white slabs by day and grey ones by
+/// night — so each card refracts the desktop directly.
+///
+/// The tint inside the glass keeps the figures readable over any wallpaper;
+/// "Translucent" thins it. `accent` washes the top corner with the provider's
+/// colour, so the cards can be told apart before they are read.
+struct MenuGlassCard: ViewModifier {
     @Environment(\.glassDisabled) private var disabled
+    @Environment(\.menuGlassClear) private var clear
     @Environment(\.colorScheme) private var scheme
+    let accent: Color?
 
     private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
+        RoundedRectangle(cornerRadius: MenuPanelController.cornerRadius, style: .continuous)
     }
 
     func body(content: Content) -> some View {
         if disabled {
-            content.background(MenuCardBackground())
+            content.background { glow }.background(MenuCardBackground())
         } else {
-            let dark = scheme == .dark
             content
-                .background {
-                    shape.fill(dark ? Color.white.opacity(0.07) : Color.white.opacity(0.42))
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: dark
-                                ? [Color.white.opacity(0.30), Color.white.opacity(0.06), Color.white.opacity(0.03)]
-                                : [Color.white.opacity(0.95), Color.white.opacity(0.35), Color.black.opacity(0.05)],
-                            startPoint: .top,
-                            endPoint: .bottom),
-                        lineWidth: 0.8)
-                }
+                .background { glow }
+                .glassSurface(
+                    radius: MenuPanelController.cornerRadius,
+                    tint: Self.wash(dark: scheme == .dark, clear: clear),
+                    clear: clear)
+        }
+    }
+
+    @ViewBuilder
+    private var glow: some View {
+        if let accent {
+            shape
+                .fill(RadialGradient(
+                    colors: [accent.opacity(scheme == .dark ? 0.22 : 0.14), .clear],
+                    center: .topLeading, startRadius: 0, endRadius: 210))
+                .allowsHitTesting(false)
+        }
+    }
+
+    static func wash(dark: Bool, clear: Bool) -> Color {
+        switch (dark, clear) {
+        case (true, false): Color.black.opacity(0.62)
+        case (true, true): Color.black.opacity(0.32)
+        case (false, false): Color.white.opacity(0.30)
+        case (false, true): Color.white.opacity(0.16)
         }
     }
 }
 
+private struct MenuGlassClearKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The owner's "Translucent" switch, for the panel's glass.
+    var menuGlassClear: Bool {
+        get { self[MenuGlassClearKey.self] }
+        set { self[MenuGlassClearKey.self] = newValue }
+    }
+}
+
 extension View {
-    func menuGlassCard() -> some View {
-        modifier(MenuGlassCard())
+    func menuGlassCard(accent: Color? = nil) -> some View {
+        modifier(MenuGlassCard(accent: accent))
     }
 }
 
@@ -139,12 +166,24 @@ struct Pressable<Label: View>: View {
 
 enum Palette {
     static let live = Color(hex: "3DD68C")
-    static let amber = Color(hex: "F5A524")
+    /// Darker by day: the bright amber is unreadable as text on light glass.
+    static let amber = Color(nsColor: NSColor(name: nil) { appearance in
+        NSColor(hex: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? "F5A524" : "B26A00")
+    })
     static let red = Color(hex: "E5484D")
     static let cobalt = Color(hex: "0047AB")
     /// codex-island's figure colours.
     static let figureAmber = Color(hex: "E8A85A")
     static let figureRed = Color(hex: "E65F5F")
+
+    /// A figure's colour for its alert band; `rest` below the warning one.
+    static func figure(_ level: AlertLevel, rest: Color = .white) -> Color {
+        switch level {
+        case .none: rest
+        case .warning: figureAmber
+        case .critical: figureRed
+        }
+    }
 
     /// Amber for a warning, red past it; cobalt when there is nothing to say.
     static func alert(_ level: AlertLevel) -> Color {
@@ -183,9 +222,95 @@ struct QuotaRowView: View {
     private var experience: ExperiencePrefs { store.experience }
 
     var body: some View {
+        let picked = store.pickedHeadlineWindow(for: id, on: place) == window.id
+        Group {
+            if compact { compactLine } else { regularRows }
+        }
+        .modifier(ResetFlash(active: store.justReset(id, window: window.id), color: id.accent))
+        .padding(.horizontal, 6)
+        .padding(.vertical, compact ? 2 : 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(hovered && allowsPick && used != nil ? 0.05 : 0)))
+        .padding(.horizontal, -6)
+        .padding(.vertical, compact ? -2 : -4)
+        .contentShape(Rectangle())
+        .onHover { inside in withAnimation(Motion.hoverFade) { hovered = inside } }
+        .onTapGesture(count: 2) {
+            guard allowsPick, used != nil else { return }
+            withAnimation(Motion.animation(.easeOut(duration: 0.15))) {
+                store.setHeadlineWindow(picked ? nil : window.id, for: id, on: place)
+            }
+        }
+    }
+
+    /// Compact density: the whole window on one line — name, bar, figure,
+    /// time to reset — so many providers fit without scrolling.
+    private var compactLine: some View {
+        HStack(spacing: 6) {
+            Text(window.menuName)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Color.primary.opacity(0.85))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: 82, alignment: .leading)
+                .help(window.note ?? window.menuName)
+            meter
+            if verdict == .over || verdict == .spent {
+                Image(systemName: "flame.fill")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Palette.red)
+                    .help(projectionHelp)
+            }
+            compactFigure
+                .frame(width: 34, alignment: .trailing)
+            compactReset
+                .frame(width: 50, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder
+    private var compactFigure: some View {
+        if let used {
+            let shown = store.meterMode.shownPercent(fromUsed: used)
+            Text(QuotaFormat.percent(shown))
+                .font(.system(size: 10.5, weight: experience.urgencyStyle == .figure ? .semibold : .medium))
+                .monospacedDigit()
+                .foregroundStyle(experience.urgencyStyle == .figure ? figureColor : Color.primary.opacity(0.85))
+                .lineLimit(1)
+                .contentTransition(.numericText(value: shown))
+                .contentShape(Rectangle())
+                .onTapGesture { store.toggleUsedLeft() }
+                .help(store.meterMode == .used
+                    ? L10n.t("\(QuotaFormat.percent(shown)) used", "已用 \(QuotaFormat.percent(shown))")
+                    : L10n.t("\(QuotaFormat.percent(shown)) left", "剩余 \(QuotaFormat.percent(shown))"))
+        } else {
+            Text(window.detail ?? "—")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.primary.opacity(0.55))
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var compactReset: some View {
+        if let resetsAt = window.resetsAt {
+            Text(store.justReset(id, window: window.id) ? L10n.t("reset", "已重置")
+                : resetsAt > .now ? QuotaFormat.tick(to: resetsAt) : L10n.t("due", "到点"))
+                .font(.system(size: 10))
+                .monospacedDigit()
+                .foregroundStyle(Color.primary.opacity(0.45))
+                .lineLimit(1)
+                .help(store.resetText(resetsAt))
+        } else {
+            Color.clear.frame(height: 1)
+        }
+    }
+
+    private var regularRows: some View {
         let followed = store.headlineWindow(for: id, on: place)?.id == window.id
         let picked = store.pickedHeadlineWindow(for: id, on: place) == window.id
-        VStack(alignment: .leading, spacing: compact ? 3 : 5) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Text(window.displayName)
                     .font(.system(size: 11, weight: .medium))
@@ -221,22 +346,6 @@ struct QuotaRowView: View {
                 figure
                 Spacer(minLength: Design.space2)
                 reset
-            }
-        }
-        .modifier(ResetFlash(active: store.justReset(id, window: window.id), color: id.accent))
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(hovered && allowsPick && used != nil ? 0.05 : 0)))
-        .padding(.horizontal, -6)
-        .padding(.vertical, -4)
-        .contentShape(Rectangle())
-        .onHover { inside in withAnimation(Motion.hoverFade) { hovered = inside } }
-        .onTapGesture(count: 2) {
-            guard allowsPick, used != nil else { return }
-            withAnimation(Motion.animation(.easeOut(duration: 0.15))) {
-                store.setHeadlineWindow(picked ? nil : window.id, for: id, on: place)
             }
         }
     }
@@ -295,7 +404,7 @@ struct QuotaRowView: View {
             percent: shown,
             tint: fillColor,
             style: store.meterStyle,
-            height: compact ? 4 : 5)
+            height: compact ? 4 : 6)
             .paceTick(window, mode: store.meterMode, always: experience.alwaysShowPace)
             // An older reading standing in for one that failed: the bar is
             // dimmed, as on the island, so it is not taken for today's.
@@ -318,18 +427,15 @@ struct QuotaRowView: View {
             case .over, .spent: return Palette.red
             case nil:
                 // No rate to judge by — a balance, a fresh window: the level.
-                if used >= 90 { return Palette.red }
-                if used >= 80 { return Palette.amber }
-                return Palette.live
+                let level = store.alertSettings.band(for: used)
+                return level == .none ? Palette.live : Palette.alert(level)
             }
         }
     }
 
     private var figureColor: Color {
-        guard experience.urgencyStyle == .figure, let used else { return Color.primary.opacity(0.6) }
-        if used >= 90 { return Palette.figureRed }
-        if used >= 70 { return Palette.figureAmber }
-        return Color.primary
+        guard experience.urgencyStyle == .figure, let used else { return Color.primary.opacity(0.85) }
+        return Palette.figure(store.alertSettings.band(for: used), rest: Color.primary)
     }
 
     @ViewBuilder
@@ -343,7 +449,7 @@ struct QuotaRowView: View {
                 ? L10n.t("\(QuotaFormat.percent(100 - used)) left", "剩余 \(QuotaFormat.percent(100 - used))")
                 : L10n.t("\(QuotaFormat.percent(used)) used", "已用 \(QuotaFormat.percent(used))")
             Text(text)
-                .font(.system(size: 11, weight: experience.urgencyStyle == .figure ? .semibold : .regular))
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(figureColor)
                 .contentTransition(.numericText(value: shown))
@@ -569,9 +675,8 @@ struct HoverDetail<Detail: View>: ViewModifier {
                 }
             }
             .popover(isPresented: $shown, arrowEdge: .leading) {
+                // The popover is glass of its own; nothing painted over it.
                 detail()
-                    .background(Color.black)
-                    .environment(\.colorScheme, .dark)
             }
     }
 }
@@ -598,9 +703,8 @@ struct TransientPill: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(Capsule().fill(Color(white: 0.13)))
-        // Always a dark capsule, in either appearance, so its edge stays white.
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
+        .glassSurface(radius: 14, tint: Color.black.opacity(0.6))
+        .environment(\.colorScheme, .dark)
         .transition(.scale(scale: 0.85).combined(with: .opacity))
     }
 }

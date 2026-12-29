@@ -24,12 +24,13 @@ struct ProviderCardView: View {
     private var compact: Bool { store.experience.panelDensity == .compact }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+        VStack(alignment: .leading, spacing: compact ? 5 : 10) {
             header
             content
         }
-        .padding(compact ? 10 : 12)
-        .menuGlassCard()
+        .padding(.horizontal, compact ? 12 : 16)
+        .padding(.vertical, compact ? 8 : 14)
+        .menuGlassCard(accent: id.accent)
         .contextMenu { if !forExport { contextItems } }
         // Loaded here, on the card, not in the sync row: that row is empty
         // until a server is found, and a task on an empty view never runs.
@@ -45,19 +46,20 @@ struct ProviderCardView: View {
             HStack(spacing: 7) {
                 // A tint picks the mark cut for black surfaces; on light
                 // glass the regular mark is the one that reads.
-                ProviderGlyph(id: id, size: 16, tint: scheme == .dark ? .white : nil)
+                ProviderGlyph(id: id, size: compact ? 13 : 16, tint: scheme == .dark ? .white : nil)
                 Text(id.displayName)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: compact ? 12 : 13, weight: .semibold))
                     .foregroundStyle(Color.primary)
-                if let plan = planChip {
+                    .help(compact ? compactHeaderHelp : "")
+                if !compact, let plan = planChip {
                     Text(plan)
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .tracking(0.6)
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .tracking(0.4)
                         .foregroundStyle(Color.primary.opacity(0.78))
                         .lineLimit(1)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .background(Color.primary.opacity(0.10), in: Capsule())
                         // Where the reading came from, for providers with
                         // more than one way in.
                         .help(snapshot?.sourceLabel.map { source in
@@ -93,23 +95,31 @@ struct ProviderCardView: View {
                     } else {
                         CalloutButton(symbol: "arrow.clockwise", help: L10n.t("Refresh \(id.displayName)", "刷新 \(id.displayName)")) {
                             refreshing = true
-                            store.refresh(id)
+                            store.refresh(id, ownerAsked: true)
                         }
                     }
                 }
             }
-            if let account = snapshot?.account, !account.isEmpty, !store.isPrivacyMasked {
+            if !compact, let account = snapshot?.account, !account.isEmpty, !store.isPrivacyMasked {
                 if forExport && store.experience.shareMasksAccount {
                     AccountMosaic()
                 } else {
                     Text(account)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Color.primary.opacity(0.4))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.primary.opacity(0.5))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             }
         }
+    }
+
+    /// What compact leaves off the header, on hover over the name.
+    private var compactHeaderHelp: String {
+        [planChip, snapshot?.account].compactMap { value in
+            guard let value, !value.isEmpty, !store.isPrivacyMasked || value == planChip else { return nil }
+            return value
+        }.joined(separator: " · ")
     }
 
     private var planChip: String? {
@@ -132,7 +142,7 @@ struct ProviderCardView: View {
         case let .failed(message):
             failure(message)
         case let .loaded(snapshot), let .stale(snapshot, _):
-            VStack(alignment: .leading, spacing: compact ? 8 : 11) {
+            VStack(alignment: .leading, spacing: compact ? 4 : 11) {
                 if let error = phase?.errorMessage {
                     StaleReadingNote(reason: error, fetchedAt: snapshot.fetchedAt)
                 }
@@ -427,7 +437,7 @@ struct ProviderCardView: View {
 
     @ViewBuilder
     private var contextItems: some View {
-        Button(L10n.t("Refresh \(id.displayName)", "刷新 \(id.displayName)")) { store.refresh(id) }
+        Button(L10n.t("Refresh \(id.displayName)", "刷新 \(id.displayName)")) { store.refresh(id, ownerAsked: true) }
         Button(L10n.t("Copy as Image", "复制为图片")) { copyImage() }
         Divider()
         ProviderQuickMenus(store: store, id: id)

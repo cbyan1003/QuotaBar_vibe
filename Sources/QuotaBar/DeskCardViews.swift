@@ -34,8 +34,8 @@ enum Desk {
     static let tile = Color.white.opacity(0.05)
     static let green = Color(hex: "3DD68C")
 
-    static func figureColor(_ used: Double) -> Color {
-        used >= 90 ? Palette.figureRed : used >= 70 ? Palette.figureAmber : .white
+    static func figureColor(_ used: Double, alerts: AlertSettings) -> Color {
+        Palette.figure(alerts.band(for: used), rest: .white)
     }
 
     static func clock(_ date: Date?) -> String {
@@ -243,7 +243,7 @@ private struct DeskFocus: View {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(windows.lead == nil ? "—" : "\(Int(store.deskShown(used).rounded()))")
                     .font(.system(size: compact ? 44 : 52, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Desk.figureColor(used))
+                    .foregroundStyle(Desk.figureColor(used, alerts: store.alertSettings))
                     .contentTransition(.numericText(value: used))
                 Text("%").font(.system(size: compact ? 18 : 22, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
             }
@@ -299,7 +299,7 @@ private struct DeskWindowLine: View {
                 Text(window.displayName).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
                 Spacer()
                 Text(window.resetsAt.map { QuotaFormat.tick(to: $0) } ?? "").font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.4))
-                Text("\(Int(store.deskShown(used).rounded()))%").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used)).frame(width: 36, alignment: .trailing)
+                Text("\(Int(store.deskShown(used).rounded()))%").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used, alerts: store.alertSettings)).frame(width: 36, alignment: .trailing)
             }
             Meter(percent: store.deskShown(used), tint: Color(hex: UsageRamp.hex(used: used)), style: store.meterStyle, height: 4, track: .white.opacity(0.1))
                 .paceTick(window, mode: store.meterMode, always: store.experience.alwaysShowPace)
@@ -351,7 +351,7 @@ private struct DeskGauge: View {
                         Text(windows.lead?.displayName ?? "—").font(.system(size: 12)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
                             Text(windows.lead == nil ? "—" : "\(Int(store.deskShown(used).rounded()))")
-                                .font(.system(size: 46, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used))
+                                .font(.system(size: 46, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used, alerts: store.alertSettings))
                                 .contentTransition(.numericText(value: used))
                             Text("% \(store.deskShownLabel)").font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.6))
                         }
@@ -637,7 +637,7 @@ private struct DeskGrid: View {
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 1) {
                     Text(window == nil ? "—" : "\(Int(store.deskShown(used).rounded()))")
-                        .font(.system(size: big ? 30 : 22, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used))
+                        .font(.system(size: big ? 30 : 22, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used, alerts: store.alertSettings))
                         .lineLimit(1).minimumScaleFactor(0.6)
                         .contentTransition(.numericText(value: used))
                     Text("%").font(.system(size: big ? 13 : 10, weight: .medium)).foregroundStyle(.white.opacity(0.5))
@@ -659,7 +659,7 @@ private struct DeskGrid: View {
                 ProviderGlyph(id: id, size: 13, tint: .white)
                 Text(id.displayName).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
                 Spacer(minLength: 2)
-                Text(reading == nil ? store.balanceFigure(for: id) ?? "—" : "\(Int(store.deskShown(used).rounded()))%").font(.system(size: 13, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used))
+                Text(reading == nil ? store.balanceFigure(for: id) ?? "—" : "\(Int(store.deskShown(used).rounded()))%").font(.system(size: 13, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used, alerts: store.alertSettings))
             }
             if reading != nil || store.balanceFigure(for: id) == nil {
                 Meter(percent: store.deskFill(reading), tint: Color(hex: UsageRamp.hex(used: used)), style: .stepped, height: 4, track: .white.opacity(0.1))
@@ -714,7 +714,7 @@ private struct DeskRanking: View {
                         Text(window?.resetsAt.map { QuotaFormat.tick(to: $0) } ?? "").font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.45))
                     }
                     Text(window == nil ? store.balanceFigure(for: id) ?? "—" : "\(Int(store.deskShown(used).rounded()))%")
-                        .font(.system(size: compact ? 12 : 13, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used))
+                        .font(.system(size: compact ? 12 : 13, weight: .semibold, design: .monospaced)).foregroundStyle(Desk.figureColor(used, alerts: store.alertSettings))
                         .lineLimit(1).minimumScaleFactor(0.7)
                         .frame(width: compact ? 34 : 42, alignment: .trailing)
                 }

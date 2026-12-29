@@ -59,13 +59,36 @@ enum ToolRunner {
         return searchPaths.map { "\($0)/\(name)" }.first { fm.isExecutableFile(atPath: $0) }
     }
 
-    static func run(_ path: String, _ arguments: [String], timeout: TimeInterval = 20) -> (status: Int32, output: Data)? {
+    /// Launched from the Dock or Finder, QuotaBar has no proxy variables in
+    /// its environment even when the Mac reaches the internet only through a
+    /// proxy, and a CLI asked for a quota then sits out its whole timeout.
+    /// A proxy already in the environment is left alone; otherwise the one
+    /// set in QuotaBar, else the fixed one macOS is configured with, is
+    /// handed over as `HTTPS_PROXY`.
+    static func proxyEnvironment(
+        inherited: [String: String] = ProcessInfo.processInfo.environment,
+        configured: ProxySpec? = HTTP.configuredProxy,
+        system: () -> String? = SystemProxy.https) -> [String: String]
+    {
+        let present = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+            .contains { !(inherited[$0] ?? "").isEmpty }
+        guard !present, let proxy = configured?.url ?? system() else { return [:] }
+        return ["HTTPS_PROXY": proxy, "https_proxy": proxy]
+    }
+
+    static func run(
+        _ path: String, _ arguments: [String], timeout: TimeInterval = 20, in directory: URL? = nil,
+        environment overrides: [String: String] = [:]) -> (status: Int32, output: Data)?
+    {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
+        process.currentDirectoryURL = directory
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = (searchPaths + [environment["PATH"] ?? ""]).joined(separator: ":")
         environment["NO_COLOR"] = "1"
+        environment.merge(proxyEnvironment(inherited: environment)) { current, _ in current }
+        environment.merge(overrides) { _, override in override }
         process.environment = environment
         let stdout = Pipe()
         process.standardOutput = stdout

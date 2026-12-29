@@ -453,21 +453,49 @@ public struct GrokProvider: QuotaProvider {
     }
 
     public func fetch(config: ConfigStore) async throws -> UsageSnapshot {
+        let pasted = config.credential(for: .grok)
+        var renewal: CLIRenewal.Outcome?
+        if pasted == nil, let expiry = LocalCredentials.grokAuth()?.expiresAt, expiry <= Date().addingTimeInterval(60) {
+            renewal = await GrokCLIRenewal.renewIfExpired()
+        }
         let local = LocalCredentials.grokAuth()
-        guard let token = config.credential(for: .grok) ?? local?.accessToken else {
+        guard let token = pasted ?? local?.accessToken else {
             throw ProviderError.notConfigured(hint: ProviderID.grok.setupHint)
         }
         let url = URL(string: "https://cli-chat-proxy.grok.com/v1/billing?format=credits")!
-        let response = try await HTTP.get(url, headers: [
-            "Authorization": "Bearer \(token)",
-            "x-xai-token-auth": "xai-grok-cli",
-            "Accept": "application/json",
-            "User-Agent": "QuotaBar",
-        ]).requireOK()
-        var snapshot = try Self.parse(response.data)
-        // The billing response carries no identity; the CLI's auth entry does.
-        if snapshot.account == nil { snapshot.account = local?.email }
-        return snapshot
+        do {
+            let response = try await HTTP.get(url, headers: [
+                "Authorization": "Bearer \(token)",
+                "x-xai-token-auth": "xai-grok-cli",
+                "Accept": "application/json",
+                "User-Agent": "QuotaBar",
+            ]).requireOK()
+            var snapshot = try Self.parse(response.data)
+            // The billing response carries no identity; the CLI's auth entry does.
+            if snapshot.account == nil { snapshot.account = local?.email }
+            return snapshot
+        } catch ProviderError.unauthorized where pasted == nil {
+            throw ProviderError.sessionExpired(Self.expiredMessage(renewal))
+        }
+    }
+
+    /// Run out, and not renewed. Running `grok` once renews it; signing in
+    /// again is not what the card is asking for.
+    static func expiredMessage(_ renewal: CLIRenewal.Outcome?) -> String {
+        switch renewal {
+        case .noCLI?:
+            return L10n.t(
+                "The grok CLI's sign-in has run out, and QuotaBar could not find `grok` to have it renewed. Run grok once.",
+                "grok 的登录已过期，QuotaBar 找不到 `grok` 来让它续期。运行一次 grok 即可。")
+        case .failed?, .coolingDown?:
+            return L10n.t(
+                "The grok CLI's sign-in has run out and did not renew when QuotaBar asked; QuotaBar asks again within a few minutes. Running grok once renews it too.",
+                "grok 的登录已过期，QuotaBar 让它续期没有成功，几分钟内会再试；运行一次 grok 也能续期。")
+        default:
+            return L10n.t(
+                "The grok CLI's sign-in has run out. Running grok once renews it; there is no need to sign in again.",
+                "grok 的登录已过期。运行一次 grok 就会续期，不需要重新登录。")
+        }
     }
 
     // MARK: Response shape

@@ -403,12 +403,26 @@ final class UsageStore: ObservableObject {
     // MARK: Refreshing
 
     func refreshAll() {
-        refresh(enabled.filter { !isLoading($0) })
+        refresh(enabled.filter { !isLoading($0) && !(holdsClaudeAfterWake && $0 == .claude) })
         refreshCost()
     }
 
-    func refresh(_ id: ProviderID) {
+    /// A minute after the Mac wakes, Claude is left alone by the automatic
+    /// refreshes: every Claude Code session asleep with it reconnects in
+    /// that minute, and the usage endpoint's rate limit is the account's.
+    /// The owner's own refresh still reads.
+    static let wakeGrace: TimeInterval = 60
+
+    private var wokeAt: Date?
+    private var holdsClaudeAfterWake: Bool {
+        wokeAt.map { Date().timeIntervalSince($0) < Self.wakeGrace } ?? false
+    }
+
+    /// `ownerAsked`: a refresh button was pressed, so a CLI renewal that
+    /// failed waits one minute instead of five.
+    func refresh(_ id: ProviderID, ownerAsked: Bool = false) {
         guard !isLoading(id) else { return }
+        if ownerAsked { CLIRenewal.retryOnRequest() }
         refresh([id])
     }
 
@@ -462,6 +476,7 @@ final class UsageStore: ObservableObject {
         let started = Date()
         config.invalidateCredentialCache()
         LocalCredentials.invalidateClaudeToken()
+        CLIRenewal.retryOnRequest()
         startAutoRefresh()
         Task {
             async let providers: Void = refreshNow(enabled)
@@ -587,10 +602,13 @@ final class UsageStore: ObservableObject {
         retrying.remove(id)
         // The other kept Codex accounts are read on the same beat.
         if id == .codex { Task { await codexAccounts.readOthers() } }
-        if id == .antigravity { Task { await antigravityAccounts.readOthers() } }
         switch result {
         case let .success(reading):
             let snapshot = withBalanceEstimate(id, reading)
+            if id == .antigravity {
+                let plan = snapshot.planName
+                Task { await antigravityAccounts.readOthers(plan: plan) }
+            }
             let before = meterReading
             // Signed in to another account: its trend starts afresh rather than
             // splicing two accounts into one line.
@@ -618,6 +636,7 @@ final class UsageStore: ObservableObject {
                 history[id] = UsageHistoryStore.shared.readings(for: id).map(\.percent)
             }
         case let .failure(error):
+            if id == .antigravity { Task { await antigravityAccounts.readOthers() } }
             let message = error.localizedDescription
             if let previous = states[id]?.snapshot {
                 states[id] = .stale(previous, error: message)
@@ -1266,8 +1285,12 @@ final class UsageStore: ObservableObject {
         systemObservers.append(center.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.wokeAt = Date()
                 try? await Task.sleep(for: .seconds(5))
                 self?.refreshAll()
+                try? await Task.sleep(for: .seconds(Self.wakeGrace - 4))
+                guard let self, self.isEnabled(.claude) else { return }
+                self.refresh(.claude)
             }
         })
         let monitor = NWPathMonitor()

@@ -92,10 +92,12 @@ public enum LocalCredentials {
         let token: String?
         /// "Max 20x", "Pro" — from the same item, so no extra keychain read.
         var plan: String? = nil
+        /// When the access token runs out. Claude Code renews it only while it runs.
+        var expiresAt: Date? = nil
         var via: ClaudeLookupRoute = .keychainAPI
     }
 
-    static let claudeService = "Claude Code-credentials"
+    public static let claudeService = "Claude Code-credentials"
 
     /// Shown wherever the app is waiting on the user's say-so.
     public static var claudeAuthorizationHint: String {
@@ -134,6 +136,29 @@ public enum LocalCredentials {
     public static func claudeCredentialRoute() -> ClaudeLookupRoute {
         probeClaude().via
     }
+
+    /// When the card's access token runs out: Claude Code renews it only
+    /// while it runs, eight hours at a time.
+    public static func claudeTokenExpiry() -> Date? {
+        probeClaude().expiresAt
+    }
+
+    /// A quiet read past the memo, for watching Claude Code renew its item.
+    static func readClaudeNow() -> ClaudeLookup {
+        let lookup = readClaudeOAuthToken(interactive: false)
+        memo.store(lookup)
+        return lookup
+    }
+
+    /// One sign-in. This copy keeps the default Claude Code item; another
+    /// service name is not a sign-in it can renew.
+    static func readClaudeNow(service: String) -> ClaudeLookup {
+        guard service == claudeService else { return ClaudeLookup(state: .missing, token: nil) }
+        return readClaudeNow()
+    }
+
+    /// Another config dir's path. Not used: this copy renews the default sign-in.
+    static func claudeConfigDir(service: String) -> URL? { nil }
 
     /// The one place the keychain dialog is allowed. Call it from a user
     /// action; it blocks the calling thread for as long as the dialog is up.
@@ -193,7 +218,7 @@ public enum LocalCredentials {
         ]
         var result: AnyObject?
         let status: OSStatus = interactive
-            ? SecItemCopyMatching(query as CFDictionary, &result)
+            ? KeychainUI.withPrompts { SecItemCopyMatching(query as CFDictionary, &result) }
             : KeychainUI.withoutPrompts { SecItemCopyMatching(query as CFDictionary, &result) }
         return classify(status: status, data: result as? Data)
     }
@@ -292,7 +317,8 @@ public enum LocalCredentials {
             return ClaudeLookup(
                 state: state,
                 token: token,
-                plan: root.flatMap(claudePlan))
+                plan: root.flatMap(claudePlan),
+                expiresAt: root.flatMap(claudeExpiry))
         case errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled:
             // -25308 is what the documentation promises for a suppressed
             // dialog; -25293 is what macOS 27 actually returns (measured on
@@ -353,6 +379,13 @@ public enum LocalCredentials {
         return nil
     }
 
+    /// `expiresAt`, in milliseconds since 1970.
+    static func claudeExpiry(_ root: [String: Any]) -> Date? {
+        let oauth = root["claudeAiOauth"] as? [String: Any] ?? root
+        guard let millis = (oauth["expiresAt"] as? NSNumber)?.doubleValue, millis > 0 else { return nil }
+        return Date(timeIntervalSince1970: millis / 1000)
+    }
+
     /// Legacy login-keychain items have no per-query "no UI" switch — the
     /// `kSecUseAuthenticationUI` keys only govern data-protection items. The
     /// process-wide `SecKeychainSetUserInteractionAllowed` is what works:
@@ -392,6 +425,20 @@ public enum LocalCredentials {
             var previous: UInt8 = 1
             _ = get(&previous)
             _ = set(0)
+            defer { _ = set(previous) }
+            return body()
+        }
+
+        /// Runs `body` with the dialog allowed, for the one read a button
+        /// asks for. Takes the same lock, so a background read cannot have
+        /// the switch off at that moment — the dialog would then never show
+        /// and the press would come back refused.
+        static func withPrompts<T>(_ body: () -> T) -> T {
+            lock.lock(); defer { lock.unlock() }
+            guard let set, let get else { return body() }
+            var previous: UInt8 = 1
+            _ = get(&previous)
+            _ = set(1)
             defer { _ = set(previous) }
             return body()
         }
@@ -890,6 +937,14 @@ public enum LocalCredentials {
         public let accessToken: String
         /// The signed-in account, from the same entry as the token.
         public let email: String?
+        /// When the CLI's token runs out. Nil on a file that does not say.
+        public let expiresAt: Date?
+
+        public init(accessToken: String, email: String?, expiresAt: Date? = nil) {
+            self.accessToken = accessToken
+            self.email = email
+            self.expiresAt = expiresAt
+        }
     }
 
     public static func grokAccessToken() -> String? {
@@ -927,7 +982,10 @@ public enum LocalCredentials {
     static func grokAuth(in root: [String: Any], now: Date = Date()) -> GrokAuth? {
         for key in ["access_token", "accessToken", "token", "api_key"] {
             if let token = root[key] as? String, !token.isEmpty {
-                return GrokAuth(accessToken: token, email: root["email"] as? String)
+                return GrokAuth(
+                    accessToken: token,
+                    email: root["email"] as? String,
+                    expiresAt: Dates.parseISO(root["expires_at"] as? String))
             }
         }
         var live: [(expires: Date, auth: GrokAuth)] = []
@@ -936,8 +994,8 @@ public enum LocalCredentials {
             guard let entry = value as? [String: Any],
                   let token = entry["key"] as? String, !token.isEmpty
             else { continue }
-            let auth = GrokAuth(accessToken: token, email: entry["email"] as? String)
             let expires = Dates.parseISO(entry["expires_at"] as? String) ?? .distantFuture
+            let auth = GrokAuth(accessToken: token, email: entry["email"] as? String, expiresAt: expires == .distantFuture ? nil : expires)
             if expires > now { live.append((expires, auth)) } else { expired.append((expires, auth)) }
         }
         // The one that lives longest, then the one that expired most recently.

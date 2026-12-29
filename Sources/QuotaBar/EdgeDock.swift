@@ -100,6 +100,8 @@ final class EdgeDockCoordinator {
     func hide() {
         collapseTask?.cancel()
         collapseTask = nil
+        cancelDwell()
+        openedByPointer = false
         for monitor in mouseMonitors { NSEvent.removeMonitor(monitor) }
         mouseMonitors = []
         panel?.orderOut(nil)
@@ -126,14 +128,105 @@ final class EdgeDockCoordinator {
         let update: () -> Void = { [weak self] in
             guard let self, let panel = self.panel else { return }
             let point = NSEvent.mouseLocation
-            let live = self.expanded || self.alwaysVisible ? panel.frame : self.handleFrame
+            let open = self.expanded || self.alwaysVisible
+            let live = open ? panel.frame : self.handleFrame
             let inside = live.contains(point)
             if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
+            if !open, self.handleZone.contains(point) {
+                self.reachHandle(at: point)
+            } else {
+                self.cancelDwell()
+            }
+            if self.openedByPointer, self.expanded, !self.alwaysVisible, !inside,
+               self.collapseTask == nil, !self.calloutHovered,
+               !(self.calloutPanel?.isVisible == true && self.calloutPanel?.frame.contains(point) == true),
+               let apply = self.applyExpanded {
+                self.setExpanded(false, apply: apply)
+            }
         }
         mouseMonitors = MouseThrough.monitors(update: update)
         refreshMouseThrough = update
+        let click: () -> Void = { [weak self] in
+            guard let self, !self.expanded, !self.alwaysVisible,
+                  self.handleZone.contains(NSEvent.mouseLocation) else { return }
+            self.cancelDwell()
+            self.openedByPointer = true
+            self.openFromHandle?()
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { event in
+            MainActor.assumeIsolated { click() }
+            return event
+        }) {
+            mouseMonitors.append(local)
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown, handler: { _ in
+            MainActor.assumeIsolated { click() }
+        }) {
+            mouseMonitors.append(global)
+        }
     }
     private var refreshMouseThrough: (() -> Void)?
+    /// Set by the view: opens the strip the way its hover used to.
+    var openFromHandle: (() -> Void)?
+    static let handleSlack: CGFloat = Design.space1
+    var handleZone: NSRect {
+        let zone = handleFrame.insetBy(dx: -Self.handleSlack, dy: -Self.handleSlack)
+        guard let screen = Self.hostScreen else { return zone }
+        return zone.intersection(screen.frame)
+    }
+
+    /// How long the pointer has to stand still on the handle before it
+    /// opens, when the docked edge is a seam between two displays.
+    static let sharedEdgeDwell: Duration = .milliseconds(1500)
+    static let dwellJitter: CGFloat = 10
+    private var dwellTask: Task<Void, Never>?
+    private var dwellAnchor: NSPoint?
+    private var openedByPointer = false
+
+    private func reachHandle(at point: NSPoint) {
+        guard let screen = Self.hostScreen,
+              Self.edgeIsShared(screen: screen, edge: ConfigStore.shared.dockEdge, span: handleFrame)
+        else {
+            cancelDwell()
+            openedByPointer = true
+            openFromHandle?()
+            return
+        }
+        if dwellTask != nil, let anchor = dwellAnchor,
+           hypot(point.x - anchor.x, point.y - anchor.y) < Self.dwellJitter { return }
+        dwellTask?.cancel()
+        dwellAnchor = point
+        dwellTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.sharedEdgeDwell)
+            guard let self, !Task.isCancelled else { return }
+            self.dwellTask = nil
+            self.dwellAnchor = nil
+            guard !self.expanded, !self.alwaysVisible,
+                  self.handleZone.contains(NSEvent.mouseLocation) else { return }
+            self.openedByPointer = true
+            self.openFromHandle?()
+        }
+    }
+
+    private func cancelDwell() {
+        dwellTask?.cancel()
+        dwellTask = nil
+        dwellAnchor = nil
+    }
+
+    static func edgeIsShared(screen: NSScreen, edge: DockEdge, span: NSRect) -> Bool {
+        let frame = screen.frame
+        return NSScreen.screens.contains { other in
+            guard other != screen else { return false }
+            let o = other.frame
+            let touches = edge == .right
+                ? abs(o.minX - frame.maxX) <= 1
+                : abs(o.maxX - frame.minX) <= 1
+            return touches && o.maxY > span.minY && o.minY < span.maxY
+        }
+    }
+
+    var isExpanded: Bool { expanded }
 
     // MARK: Callout
 
@@ -615,12 +708,16 @@ struct EdgeDockView: View {
         // owner wants. Always dark, like the panel, the island and the widget.
         .environment(\.colorScheme, .dark)
         .onHover { inside in
-            coordinator.setExpanded(inside) { expanded = $0 }
             if inside {
+                if coordinator.isExpanded { coordinator.setExpanded(true) { expanded = $0 } }
                 hoverClearTask?.cancel()
             } else {
+                coordinator.setExpanded(false) { expanded = $0 }
                 scheduleHoverClear()
             }
+        }
+        .onAppear {
+            coordinator.openFromHandle = { coordinator.setExpanded(true) { expanded = $0 } }
         }
         .onChange(of: hovered) { _, id in
             presentCallout(for: id)
@@ -850,7 +947,7 @@ struct EdgeDockView: View {
                     .animation(Motion.animation(.spring(response: 0.4, dampingFraction: 0.5)), value: playing?.id)
                     .onContinuousHover { phase in ringHover(id, phase) }
                     .contextMenu {
-                        Button(L10n.t("Refresh \(id.displayName)", "刷新 \(id.displayName)")) { store.refresh(id) }
+                        Button(L10n.t("Refresh \(id.displayName)", "刷新 \(id.displayName)")) { store.refresh(id, ownerAsked: true) }
                         Divider()
                         ProviderQuickMenus(store: store, id: id)
                         Divider()

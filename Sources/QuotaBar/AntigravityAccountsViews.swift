@@ -65,7 +65,6 @@ struct AntigravityAccountsSection: View {
     }
 
     private func row(_ account: AntigravityAccount, active: Bool) -> some View {
-        let reading = accounts.readings[account.id]
         let accent = Color(hex: ProviderID.antigravity.accentHex)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -108,10 +107,11 @@ struct AntigravityAccountsSection: View {
             Group {
                 if let line = statusLine(account, active: active) {
                     Text(line).foregroundStyle(Color.primary.opacity(0.55))
-                } else if !active, let error = reading?.error {
-                    Text(error).foregroundStyle(Palette.amber)
                 } else if !active {
-                    Text(L10n.t("Reading…", "读取中…")).foregroundStyle(Color.primary.opacity(0.45))
+                    Text(L10n.t(
+                        "Switch to read this account. Its quota is whatever agy or the open app reports after the switch.",
+                        "切换过去才能看到这个账号的额度。切换后由 agy 或正在运行的应用来读。"))
+                        .foregroundStyle(Color.primary.opacity(0.45))
                 }
             }
             .font(.system(size: 10))
@@ -215,8 +215,8 @@ struct AntigravityAccountsSettings: View {
                 }
             }
             Text(L10n.t(
-                "Sign in to each account in Antigravity, then save it here. Switching rewrites Antigravity's keychain sign-in and restarts its agent, keeping the account you leave. Conversations are shared by every account and stay. Saved sign-ins stay in this Mac's keychain.",
-                "在 Antigravity 里依次登录每个账号，登录后在这里保存。切换会改写 Antigravity 在钥匙串里的登录并重启它的智能体，同时自动保存你离开的那个账号。会话记录所有账号共用，切换后都还在。保存的登录信息只存在这台 Mac 的钥匙串里。"))
+                "Sign in to each account in Antigravity, then save it here. Switching rewrites the sign-in Antigravity and agy read, and restarts the agent, keeping the account you leave. QuotaBar does not ask Google with a saved token, so another account's quota appears only after you switch to it. Conversations are shared and stay. Saved sign-ins stay in this Mac's keychain.",
+                "在 Antigravity 里依次登录每个账号，登录后在这里保存。切换会改写 Antigravity 和 agy 读取的那份登录，并重启智能体，同时自动保存你离开的那个账号。QuotaBar 不会拿保存的令牌去问 Google，所以另一个账号的额度要切换过去之后才会出现。会话记录所有账号共用，切换后都还在。保存的登录信息只存在这台 Mac 的钥匙串里。"))
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)

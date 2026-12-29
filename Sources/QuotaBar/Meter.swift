@@ -27,8 +27,17 @@ struct Meter: View {
                     Capsule().fill(track)
                     if let percent, percent > 0 {
                         Capsule()
-                            .fill(tint)
-                            .frame(width: max(3, proxy.size.width * CGFloat(min(percent, 100) / 100)))
+                            .fill(LinearGradient(
+                                colors: [tint.opacity(0.72), tint],
+                                startPoint: .leading, endPoint: .trailing))
+                            // A lit upper edge, so the bar reads as a tube.
+                            .overlay(alignment: .top) {
+                                Capsule().fill(Color.white.opacity(0.35))
+                                    .frame(height: 1)
+                                    .padding(.horizontal, height / 2)
+                                    .padding(.top, 0.75)
+                            }
+                            .frame(width: max(height, proxy.size.width * CGFloat(min(percent, 100) / 100)))
                     }
                 }
             }
@@ -45,7 +54,7 @@ struct Meter: View {
                 } ?? 0
                 HStack(spacing: Self.gap) {
                     ForEach(0..<count, id: \.self) { index in
-                        RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
                             .fill(index < lit ? tint : track)
                             .frame(width: width)
                     }

@@ -34,6 +34,132 @@ public struct ArchiveEntry: Codable, Equatable, Sendable {
     }
 }
 
+/// Fresh input, output, both cache parts and the estimate, over whatever a
+/// usage figure covers: a day, a month, a CLI, a model, a window.
+public struct TokenMix: Sendable, Equatable {
+    public var input = 0
+    public var output = 0
+    public var cacheWrite = 0
+    public var cacheRead = 0
+    public var usd = 0.0
+
+    public init(input: Int = 0, output: Int = 0, cacheWrite: Int = 0, cacheRead: Int = 0, usd: Double = 0) {
+        self.input = input
+        self.output = output
+        self.cacheWrite = cacheWrite
+        self.cacheRead = cacheRead
+        self.usd = usd
+    }
+
+    public var all: Int { input + output + cacheWrite + cacheRead }
+    public var billable: Int { input + output }
+    public var cache: Int { cacheWrite + cacheRead }
+    public var isEmpty: Bool { all == 0 && usd == 0 }
+
+    public func tokens(_ counting: TokenCounting) -> Int {
+        counting == .all ? all : billable
+    }
+
+    /// How much of the prompt side was served from cache: cache reads over
+    /// fresh input plus cache reads. Nil when there was no prompt side.
+    public var cacheHitRate: Double? {
+        let prompt = input + cacheRead
+        return prompt > 0 ? Double(cacheRead) / Double(prompt) : nil
+    }
+
+    mutating func add(_ entry: ArchiveEntry) {
+        input += entry.input
+        output += entry.output
+        cacheWrite += entry.cacheWrite
+        cacheRead += entry.cacheRead
+        usd += entry.usd
+    }
+
+    public mutating func add(_ other: TokenMix) {
+        input += other.input
+        output += other.output
+        cacheWrite += other.cacheWrite
+        cacheRead += other.cacheRead
+        usd += other.usd
+    }
+}
+
+/// One stretch of the archive, a local day or a month folded from its days,
+/// split by CLI and by model. Models are keyed with their effort levels
+/// folded, the way the model list shows them.
+public struct UsageSlice: Sendable, Equatable, Identifiable {
+    public var start: Date
+    public var mix = TokenMix()
+    public var bySource: [CostSource: TokenMix] = [:]
+    public var byModel: [ModelKey: TokenMix] = [:]
+
+    public var id: TimeInterval { start.timeIntervalSince1970 }
+
+    public init(start: Date) {
+        self.start = start
+    }
+
+    public mutating func add(_ other: UsageSlice) {
+        mix.add(other.mix)
+        for (source, part) in other.bySource { bySource[source, default: TokenMix()].add(part) }
+        for (key, part) in other.byModel { byModel[key, default: TokenMix()].add(part) }
+    }
+
+    /// The same slice with only one CLI's traffic in it.
+    public func only(_ source: CostSource) -> UsageSlice {
+        var out = UsageSlice(start: start)
+        out.mix = bySource[source] ?? TokenMix()
+        if !out.mix.isEmpty { out.bySource[source] = out.mix }
+        out.byModel = byModel.filter { $0.key.source == source }
+        return out
+    }
+
+    /// Local days grouped into calendar months, in order. A month is there
+    /// only when one of `days` falls in it.
+    public static func months(_ days: [UsageSlice], calendar: Calendar = .current) -> [UsageSlice] {
+        var out: [UsageSlice] = []
+        for day in days {
+            let start = calendar.dateInterval(of: .month, for: day.start)?.start ?? day.start
+            if out.last?.start != start { out.append(UsageSlice(start: start)) }
+            out[out.count - 1].add(day)
+        }
+        return out
+    }
+
+    /// Slices folded into one, started at the first.
+    public static func folding<S: Sequence>(_ slices: S) -> UsageSlice where S.Element == UsageSlice {
+        var out: UsageSlice?
+        for slice in slices {
+            if out == nil { out = UsageSlice(start: slice.start) }
+            out?.add(slice)
+        }
+        return out ?? UsageSlice(start: .distantPast)
+    }
+
+    /// CLIs that logged anything, largest first by `counting`. A tie breaks
+    /// on the name, so two equal CLIs do not swap rows between refreshes.
+    public func sources(_ counting: TokenCounting) -> [(source: CostSource, mix: TokenMix)] {
+        bySource.filter { !$0.value.isEmpty }
+            .sorted { lhs, rhs in
+                let left = lhs.value.tokens(counting), right = rhs.value.tokens(counting)
+                if left != right { return left > right }
+                return lhs.key.displayName < rhs.key.displayName
+            }
+            .map { (source: $0.key, mix: $0.value) }
+    }
+
+    /// Models that logged anything, largest first by `counting`.
+    public func models(_ counting: TokenCounting) -> [(key: ModelKey, mix: TokenMix)] {
+        byModel.filter { !$0.value.isEmpty }
+            .sorted { lhs, rhs in
+                let left = lhs.value.tokens(counting), right = rhs.value.tokens(counting)
+                if left != right { return left > right }
+                return lhs.key.name < rhs.key.name
+            }
+            .map { (key: $0.key, mix: $0.value) }
+    }
+}
+
 /// Day key ("2026-09-12", local) → CLI raw value → model id → entry.
 public typealias ArchiveDays = [String: [String: [String: ArchiveEntry]]]
 
@@ -245,6 +371,31 @@ public struct UsageArchive: Codable, Equatable, Sendable {
                 day: cursor,
                 usd: models.values.reduce(0) { $0 + $1.usd },
                 tokens: models.values.reduce(0) { $0 + $1.tokens(counting) }))
+            guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
+            cursor = next
+        }
+        return out
+    }
+
+    /// Every local day from `start` through `end`, oldest first, quiet days
+    /// included, so a chart keeps its axis. A 30-day window that crosses New
+    /// Year reads last year's days too, which the year ledger cannot.
+    public func usageDays(from start: Date, through end: Date, calendar: Calendar = .current) -> [UsageSlice] {
+        var out: [UsageSlice] = []
+        var cursor = calendar.startOfDay(for: start)
+        let last = calendar.startOfDay(for: end)
+        while cursor <= last {
+            var slice = UsageSlice(start: cursor)
+            for (raw, models) in days[Self.dayKey(cursor)] ?? [:] {
+                guard let source = CostSource(rawValue: raw) else { continue }
+                for (model, entry) in models {
+                    slice.mix.add(entry)
+                    slice.bySource[source, default: TokenMix()].add(entry)
+                    let key = ModelKey(name: UsageLedger.baseModel(model), source: source, folded: true)
+                    slice.byModel[key, default: TokenMix()].add(entry)
+                }
+            }
+            out.append(slice)
             guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
             cursor = next
         }

@@ -391,31 +391,102 @@ public struct ClaudeProvider: QuotaProvider {
 
     public func fetch(config: ConfigStore) async throws -> UsageSnapshot {
         let relay = await Self.relayWindow(config)
+        // Run out after eight hours away from Claude Code: have it renew.
+        var renewal: ClaudeCodeRenewal.Outcome?
+        if let expiry = LocalCredentials.claudeTokenExpiry(), expiry <= Date().addingTimeInterval(60) {
+            renewal = await ClaudeCodeRenewal.renewIfExpired()
+        }
         guard let token = LocalCredentials.claudeOAuthToken() else {
             if let relay { return UsageSnapshot(planName: L10n.t("Relay", "中转站"), windows: [relay]) }
             throw Self.credentialError(for: LocalCredentials.claudeCredentialState())
         }
-        let headers = [
+        do {
+            var snapshot = try await Self.usage(token: token, plan: LocalCredentials.claudePlanName())
+            if let relay { snapshot.windows.insert(relay, at: 0) }
+            return snapshot
+        } catch ProviderError.unauthorized {
+            if let relay { return UsageSnapshot(planName: L10n.t("Relay", "中转站"), windows: [relay]) }
+            throw ProviderError.sessionExpired(Self.expiredMessage(renewal))
+        } catch {
+            if let relay { return UsageSnapshot(planName: L10n.t("Relay", "中转站"), windows: [relay]) }
+            throw error
+        }
+    }
+
+    /// Run out, and not renewed: said as it is. Signing in again is not
+    /// needed — running Claude Code once is.
+    static func expiredMessage(_ renewal: ClaudeCodeRenewal.Outcome?) -> String {
+        switch renewal {
+        case .noCLI?:
+            return L10n.t(
+                "Claude Code's sign-in has run out, and QuotaBar could not find `claude` to have it renewed. Run Claude Code once.",
+                "Claude Code 的登录已过期，QuotaBar 找不到 `claude` 来让它续期。运行一次 Claude Code 即可。")
+        case .failed?, .coolingDown?:
+            return L10n.t(
+                "Claude Code's sign-in has run out and did not renew when QuotaBar asked; QuotaBar asks again within a few minutes. Running Claude Code once renews it too.",
+                "Claude Code 的登录已过期，QuotaBar 让它续期没有成功，几分钟内会再试；运行一次 Claude Code 也能续期。")
+        default:
+            return L10n.t(
+                "Claude Code's sign-in has run out. Running Claude Code once renews it; there is no need to sign in again.",
+                "Claude Code 的登录已过期。运行一次 Claude Code 就会续期，不需要重新登录。")
+        }
+    }
+
+    static func headers(token: String) -> [String: String] {
+        [
             "Authorization": "Bearer \(token)",
             "Accept": "application/json",
             "anthropic-beta": "oauth-2025-04-20",
             "User-Agent": "claude-code/2.1.0",
         ]
+    }
+
+    /// One sign-in's reading. A rate limit is left alone for five minutes:
+    /// asking again at every refresh keeps the limit up.
+    static func usage(token: String, plan: String?) async throws -> UsageSnapshot {
+        let headers = headers(token: token)
         let url = URL(string: "https://api.anthropic.com/api/oauth/usage")!
-        do {
-            let response = try await HTTP.get(url, headers: headers).requireOK()
-            var snapshot = try Self.parse(response.data)
-            // The usage endpoint does not name the plan; Claude Code's item does.
-            if snapshot.planName == nil { snapshot.planName = LocalCredentials.claudePlanName() }
-            // Nor the account; /api/oauth/profile does. Memoized per token, so
-            // the extra request happens once per sign-in, not once per minute.
-            snapshot.account = await Self.profileEmail(headers: headers, token: token)
-            if let relay { snapshot.windows.insert(relay, at: 0) }
-            return snapshot
-        } catch {
-            if let relay { return UsageSnapshot(planName: L10n.t("Relay", "中转站"), windows: [relay]) }
-            throw error
+        if rateLimits.holding(token) { throw ProviderError.rateLimited }
+        let answer = try await HTTP.get(url, headers: headers)
+        if answer.status == 429 || isRateLimitBody(answer.data) {
+            rateLimits.note(token)
+            throw ProviderError.rateLimited
         }
+        let response = try answer.requireOK()
+        var snapshot = try parse(response.data)
+        if snapshot.planName == nil { snapshot.planName = plan }
+        snapshot.account = await profileEmail(headers: headers, token: token)
+        return snapshot
+    }
+
+    static let rateLimits = RateLimitHold()
+
+    /// A sign-in the usage endpoint refused for the rate, by token, and
+    /// until when it is not asked again: five minutes.
+    final class RateLimitHold: @unchecked Sendable {
+        static let seconds: TimeInterval = 5 * 60
+        private let lock = NSLock()
+        private var until: [String: Date] = [:]
+
+        func holding(_ token: String, now: Date = .now) -> Bool {
+            lock.withLock { (until[token] ?? .distantPast) > now }
+        }
+
+        func note(_ token: String, now: Date = .now) {
+            lock.withLock {
+                until = until.filter { $0.value > now }
+                until[token] = now.addingTimeInterval(Self.seconds)
+            }
+        }
+    }
+
+    /// `{"type":"error","error":{"type":"rate_limit_error",…}}`, which has
+    /// come with a 200 as well as a 429.
+    static func isRateLimitBody(_ data: Data) -> Bool {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = root["error"] as? [String: Any]
+        else { return false }
+        return error["type"] as? String == "rate_limit_error"
     }
 
     private static func relayWindow(_ config: ConfigStore) async -> UsageWindow? {

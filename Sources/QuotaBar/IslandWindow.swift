@@ -62,6 +62,8 @@ final class IslandCoordinator {
         /// grew under a resting pointer has not been come to: a peek or a
         /// banner opening over it must still fold away on its own.
         @Published var pointerInside = false
+        /// Marks-only island: the figures are slid out because the pointer is on it.
+        @Published var peeking = false
         @Published var page: IslandPanel.Page = .quota
 
         /// One page on or back, stopping at either end: a swipe, a
@@ -145,6 +147,24 @@ final class IslandCoordinator {
         bridge.banner = nil
         bridge.occluded = false
         bridge.pointerInside = false
+        bridge.peeking = false
+    }
+
+    /// Slides the figures out or back in on an island that shows only its
+    /// marks at rest. Open, the panel covers the strip, so only the flag
+    /// moves; the close lays the strip out at whichever width it says.
+    func setPeeking(_ value: Bool) {
+        guard panel != nil, bridge.peeking != value else { return }
+        bridge.peeking = value
+        guard !expanded, !closing, store?.experience.islandIconsOnly == true else { return }
+        layout(expanded: false, animated: true)
+    }
+
+    /// Opens the island for a few seconds on a task that just finished or
+    /// needs the owner — unless it is already open.
+    func peekForTask() {
+        guard panel != nil, !expanded else { return }
+        bridge.peek &+= 1
     }
 
     /// Opens the island for a few seconds when a tracked window newly
@@ -297,7 +317,9 @@ final class IslandCoordinator {
     /// thread for the whole animation.
     func layout(expanded: Bool, animated: Bool) {
         guard let panel, let screen = Self.hostScreen, let store else { return }
-        let shape = !expanded && bannerShown ? Self.bannerSize(store: store) : Self.size(expanded: expanded, store: store)
+        let shape = !expanded && bannerShown
+            ? Self.bannerSize(store: store, peeking: bridge.peeking)
+            : Self.size(expanded: expanded, store: store, peeking: bridge.peeking)
         let margin = Self.margin(expanded: expanded)
         let size = NSSize(width: shape.width + margin * 2, height: shape.height + margin)
         let frame = NSRect(
@@ -315,7 +337,7 @@ final class IslandCoordinator {
             panel.setFrame(frame, display: true)
             return
         }
-        let growing = expanded || bannerShown
+        let growing = expanded || bannerShown || (bridge.peeking && store.experience.islandIconsOnly)
         NSAnimationContext.runAnimationGroup { context in
             // The banner opens like the Dynamic Island, with a clear rebound;
             // the panel keeps its touch of overshoot.
@@ -340,25 +362,34 @@ final class IslandCoordinator {
             ?? NSScreen.main
     }
 
-    static func size(expanded: Bool, store: UsageStore) -> NSSize {
+    static func size(expanded: Bool, store: UsageStore, peeking: Bool = false) -> NSSize {
         let slots = store.islandSlots
         let notch = notchMetrics()
+        if expanded, store.experience.islandMode == .tasks {
+            return NSSize(
+                width: IslandPanelLayout.width(notchWidth: notch?.notchWidth),
+                height: IslandTaskLayout.height(tasks: TaskCenter.shared.tasks, notch: notch?.height ?? 32))
+        }
         if expanded {
             // Rows per column: the left column is the fuller one.
             let rows = min(slots, max(1, store.islandProviders.count))
+            let wide = store.experience.islandWidePanel
             return NSSize(
-                width: IslandPanelLayout.width(notchWidth: notch?.notchWidth),
-                height: IslandPanelLayout.height(rows: rows, notch: notch?.height ?? 0))
+                width: IslandPanelLayout.width(notchWidth: notch?.notchWidth, wide: wide),
+                height: IslandPanelLayout.height(rows: rows, notch: notch?.height ?? 0, wide: wide))
         }
+        let figures = peeking || !store.experience.islandIconsOnly
         if let notch {
-            return NSSize(width: notch.totalWidth(slots: slots), height: notch.height)
+            return NSSize(width: notch.totalWidth(slots: slots, figures: figures), height: notch.height)
         }
-        return NSSize(width: 220, height: 40)
+        let marks = max(1, store.islandShown.count)
+        let width: CGFloat = figures ? 220 : max(72, 36 + CGFloat(marks) * 22)
+        return NSSize(width: width, height: 40)
     }
 
     /// The strip with the reset banner hanging under it.
-    static func bannerSize(store: UsageStore) -> NSSize {
-        let collapsed = size(expanded: false, store: store)
+    static func bannerSize(store: UsageStore, peeking: Bool = false) -> NSSize {
+        let collapsed = size(expanded: false, store: store, peeking: peeking)
         return NSSize(width: max(collapsed.width, 400), height: collapsed.height + ResetBannerRow.height)
     }
 
@@ -379,7 +410,18 @@ final class IslandCoordinator {
             }
         }
 
-        func totalWidth(slots: Int) -> CGFloat { notchWidth + sideWidth(slots: slots) * 2 }
+        /// Marks only: each side as narrow as its marks.
+        func compactSideWidth(slots: Int) -> CGFloat {
+            slots <= 1 ? 38 : 20 + 13 * CGFloat(slots) + 10 * CGFloat(slots - 1)
+        }
+
+        func sideWidth(slots: Int, figures: Bool) -> CGFloat {
+            figures ? sideWidth(slots: slots) : compactSideWidth(slots: slots)
+        }
+
+        func totalWidth(slots: Int, figures: Bool = true) -> CGFloat {
+            notchWidth + sideWidth(slots: slots, figures: figures) * 2
+        }
     }
 
     /// nil on a screen with no notch, which is most external displays. The
@@ -441,8 +483,7 @@ struct IslandView: View {
                     // sweep is motion, and motion with nothing happening is
                     // what kept a core busy (issue #5).
                     ambient: !expanded,
-                    sweeping: !expanded && !bridge.occluded && !Motion.reduced
-                        && (store.experience.islandSweepAlways || glowEvent))
+                    sweeping: !expanded && !bridge.occluded && !Motion.reduced && sweepWanted)
             }
             if lowQuota != .none, !expanded {
                 LowQuotaFlash(shape: silhouette, color: Palette.alert(lowQuota), animating: !bridge.occluded)
@@ -458,7 +499,15 @@ struct IslandView: View {
                 // still small.
                 Color.clear
                     .overlay(alignment: .top) {
-                        IslandPanel(store: store, notch: notchMetrics, bridge: bridge)
+                        Group {
+                            if store.experience.islandMode == .tasks {
+                                IslandTaskPanel(
+                                    store: store, center: TaskCenter.shared,
+                                    notch: notchMetrics ?? IslandCoordinator.NotchMetrics(notchWidth: 110, height: 32))
+                            } else {
+                                IslandPanel(store: store, notch: notchMetrics, bridge: bridge)
+                            }
+                        }
                             .opacity(contentVisible ? 1 : 0)
                             .offset(y: contentVisible ? 0 : -8)
                             .allowsHitTesting(contentVisible)
@@ -467,7 +516,9 @@ struct IslandView: View {
                     .transition(.opacity)
             } else if let notch = notchMetrics {
                 VStack(spacing: 0) {
-                    NotchStrip(store: store, metrics: notch, slots: store.islandSlots)
+                    NotchStrip(
+                        store: store, metrics: notch, slots: store.islandSlots,
+                        showsFigures: bridge.peeking || !store.experience.islandIconsOnly)
                     if let banner = bridge.banner {
                         ResetBannerRow(banner: banner).id(banner.id)
                     }
@@ -534,16 +585,19 @@ struct IslandView: View {
         guard inside else {
             if coordinator.isOpen {
                 cancelDwell()
+                coordinator.setPeeking(false)
                 setExpanded(false)
             } else {
                 leaveTask = Task { @MainActor in
                     try? await Task.sleep(for: Self.leaveGrace)
                     guard !Task.isCancelled, !hovering else { return }
                     cancelDwell()
+                    coordinator.setPeeking(false)
                 }
             }
             return
         }
+        coordinator.setPeeking(true)
         // Back on an open island — or one still closing — keeps it open.
         if coordinator.isOpen {
             cancelDwell()
@@ -593,6 +647,13 @@ struct IslandView: View {
 
     /// What makes the light run when it is not set to run always: a read in
     /// flight, the pointer on the island, a banner, or a quota near its end.
+    /// Marks only, the light runs while the figures are out and at no other
+    /// time. With the figures always out: always if set, else on an event.
+    private var sweepWanted: Bool {
+        if store.experience.islandIconsOnly { return bridge.peeking }
+        return store.experience.islandSweepAlways || glowEvent
+    }
+
     private var glowEvent: Bool {
         hovering || bridge.banner != nil || store.islandShown.contains { store.isLoading($0) } || store.isComputingCost || severity != .none || lowQuota != .none
     }
@@ -640,7 +701,10 @@ struct IslandView: View {
             .frame(width: 20, height: 20)
 
             ForEach(store.islandShown) { id in
-                if let used = store.headlinePercent(for: id, on: .island) {
+                let figures = bridge.peeking || !store.experience.islandIconsOnly
+                if !figures {
+                    ProviderGlyph(id: id, size: 13, tint: .white)
+                } else if let used = store.headlinePercent(for: id, on: .island) {
                     // Same glanceable role as the menu-bar glyph, so it follows
                     // the same remaining/used preference.
                     let shown = store.meterMode.shownPercent(fromUsed: used)
@@ -773,6 +837,7 @@ struct NotchStrip: View {
     @ObservedObject var store: UsageStore
     let metrics: IslandCoordinator.NotchMetrics
     var slots: Int = 1
+    var showsFigures = true
 
     private var left: [ProviderID] { IslandRoom.columns(store.islandProviders, slots: slots).left }
     private var right: [ProviderID] { IslandRoom.columns(store.islandProviders, slots: slots).right }
@@ -780,12 +845,12 @@ struct NotchStrip: View {
     var body: some View {
         HStack(spacing: 0) {
             side(left, mirrored: true)
-                .frame(width: metrics.sideWidth(slots: slots))
+                .frame(width: metrics.sideWidth(slots: slots, figures: showsFigures))
             // The notch itself. Painted black like the rest so the strip reads
             // as one shape continuous with the hardware, not two tabs.
             Color.black.frame(width: metrics.notchWidth)
             side(right, mirrored: false)
-                .frame(width: metrics.sideWidth(slots: slots))
+                .frame(width: metrics.sideWidth(slots: slots, figures: showsFigures))
         }
         .frame(height: metrics.height)
     }
@@ -793,13 +858,13 @@ struct NotchStrip: View {
     @ViewBuilder
     private func side(_ ids: [ProviderID], mirrored: Bool) -> some View {
         if slots <= 1 {
-            NotchSlot(store: store, id: ids.first, mirrored: mirrored)
+            NotchSlot(store: store, id: ids.first, mirrored: mirrored, showsFigures: showsFigures)
         } else {
             HStack(spacing: Design.space2 + 2) {
                 // Nearest the notch first: the left side is laid out in
                 // reverse so its first provider sits against the middle.
                 ForEach(mirrored ? ids.reversed() : ids) { id in
-                    NotchMiniSlot(store: store, id: id)
+                    NotchMiniSlot(store: store, id: id, showsFigures: showsFigures)
                 }
             }
             .padding(.horizontal, Design.space2 + 2)
@@ -813,23 +878,24 @@ struct NotchStrip: View {
 struct NotchMiniSlot: View {
     @ObservedObject var store: UsageStore
     let id: ProviderID
+    var showsFigures = true
 
     var body: some View {
         HStack(spacing: 4) {
             ProviderGlyph(id: id, size: 13, tint: Color(hex: id.accentHex))
-            if let used = store.headlinePercent(for: id, on: .island) {
+            if showsFigures, let used = store.headlinePercent(for: id, on: .island) {
                 let shown = store.meterMode.shownPercent(fromUsed: used)
                 Text("\(Int(shown.rounded()))%")
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(Color(hex: id.accentHex))
-            } else if let balance = store.balanceFigure(for: id) {
+            } else if showsFigures, let balance = store.balanceFigure(for: id) {
                 // A balance has no percentage; its amount is the reading.
                 Text(balance)
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(Color(hex: id.accentHex))
-            } else {
+            } else if showsFigures {
                 Text("—")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.4))
@@ -842,19 +908,16 @@ struct NotchSlot: View {
     @ObservedObject var store: UsageStore
     let id: ProviderID?
     let mirrored: Bool
+    var showsFigures = true
 
     var body: some View {
         HStack(spacing: 5) {
             if mirrored {
-                figure
-                separator
-                tick
+                if showsFigures { figure; separator; tick }
                 glyph
             } else {
                 glyph
-                tick
-                separator
-                figure
+                if showsFigures { tick; separator; figure }
             }
         }
         .padding(.horizontal, Design.space2 + 2)

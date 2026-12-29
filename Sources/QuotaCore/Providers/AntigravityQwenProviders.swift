@@ -1,79 +1,67 @@
 import Foundation
 
-// MARK: - Antigravity (the app's own OAuth token → Cloud Code quota buckets)
+// MARK: - Antigravity (agy, then the running app)
 
-/// Google's Antigravity IDE keeps a standalone OAuth token on disk and
-/// asks the Cloud Code companion API for its model quotas. The same
-/// calls, with the same token: `loadCodeAssist` for the project and tier,
-/// `fetchAvailableModels` for each model's remaining fraction, and
-/// `retrieveUserQuota` when the model list carries no fractions. Request
-/// shapes follow CodexBar's, which follow the app's.
+/// The quota `agy usage --json` reports, then the language server of the
+/// open app. QuotaBar does not send Antigravity's saved token to Google.
+/// A kept account is switched by rewriting the sign-in those two already
+/// read; its quota shows up after the switch, not before.
 public struct AntigravityProvider: QuotaProvider {
     public let id = ProviderID.antigravity
 
-    static let base = "https://cloudcode-pa.googleapis.com/v1internal"
-
     public func isConfigured(config: ConfigStore) -> Bool {
-        AntigravityLocal.isInstalled || LocalCredentials.antigravityToken() != nil
+        AntigravityLocal.isInstalled || !AntigravityCLI.executables().isEmpty
     }
 
     public func fetch(config: ConfigStore) async throws -> UsageSnapshot {
-        // While the app runs, its own language server has the quota, and
-        // needs no token: the one on disk is an hour old at most (issue #4).
+        // `agy usage --json` is the pool the CLI is spending, including the
+        // Gemini weekly limit. QuotaBar does not send Antigravity's saved
+        // token to Google: the terms forbid a third-party app from using it.
+        let cli = await AntigravityCLI.read()
+        if case .quota(var snapshot) = cli {
+            // `agy usage` names the pools and stops there. The subscription
+            // is on the open app: `userTier.name`, where `planName` still
+            // says "Pro" for a Google AI Ultra account.
+            if snapshot.planName == nil || snapshot.account == nil {
+                let identity = await AntigravityLocal.identity()
+                if snapshot.planName == nil { snapshot.planName = identity.plan }
+                if snapshot.account == nil { snapshot.account = identity.account }
+            }
+            return snapshot
+        }
+        // While the app runs, its own language server has the quota.
         let local = await AntigravityLocal.read()
         if case let .quota(snapshot) = local { return snapshot }
-
-        guard let token = LocalCredentials.antigravityToken() else {
-            throw ProviderError.notConfigured(hint: ProviderID.antigravity.setupHint)
-        }
-        // Written at sign-in and never refreshed; refreshing it would take the
-        // app's own OAuth client.
-        guard !token.isExpired() else {
-            throw ProviderError.notConfigured(hint: Self.expiredTokenHint(local))
-        }
-        return try await Self.usage(accessToken: token.accessToken)
+        throw Self.failure(cli: cli, local: local)
     }
 
-    /// The Cloud Code quota for one access token: the signed-in account's,
-    /// or a kept one's (see `AntigravityAccountVault`).
-    public static func usage(accessToken: String) async throws -> UsageSnapshot {
-        let headers = [
-            "Authorization": "Bearer \(accessToken)",
-            "Accept": "application/json",
-            "User-Agent": "antigravity",
-        ]
-        let metadata = #"{"metadata":{"ideType":"ANTIGRAVITY","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}"#
-        let assist = try? await HTTP.post(URL(string: "\(Self.base):loadCodeAssist")!, headers: headers, jsonBody: metadata)
-            .requireOK().json(CodeAssist.self)
-        let projectBody = assist?.projectID.map { #"{"project":"\#($0)"}"# } ?? "{}"
+    /// Drops the CLI's five-minute cache. Call it after switching Antigravity's
+    /// sign-in, so the next card read is the account just written.
+    public static func invalidateCLICache() { AntigravityCLI.invalidate() }
 
-        var quotas: [ModelQuota] = []
-        if let models = try? await HTTP.post(URL(string: "\(Self.base):fetchAvailableModels")!, headers: headers, jsonBody: projectBody)
-            .requireOK().json(AvailableModels.self)
-        {
-            quotas = Self.quotas(from: models)
+    /// Neither the CLI nor the open app answered. A saved sign-in is not a
+    /// third way in.
+    static func failure(cli: AntigravityCLI.Reading, local: AntigravityLocal.Reading) -> ProviderError {
+        switch cli {
+        case .outdated:
+            return .notConfigured(hint: L10n.t(
+                "The Antigravity CLI is too old to report its quota. Update `agy` to 1.5.22 or later.",
+                "Antigravity CLI 版本太旧，读不到额度。请把 `agy` 更新到 1.5.22 或更高版本。"))
+        case .failed:
+            return .notConfigured(hint: L10n.t(
+                "The Antigravity CLI did not report a quota. Run `agy` in a terminal and check that it is signed in.",
+                "Antigravity CLI 没有返回额度。请在终端运行 `agy`，确认已经登录。"))
+        case .missing, .quota:
+            break
         }
-        if !quotas.contains(where: { $0.remainingFraction != nil }) {
-            let response = try await HTTP.post(URL(string: "\(Self.base):retrieveUserQuota")!, headers: headers, jsonBody: projectBody)
-                .requireOK()
-            quotas = Self.quotas(from: try response.json(UserQuota.self))
-        }
-        return try Self.snapshot(quotas, plan: assist?.currentTier?.name)
-    }
-
-    /// Said when the language server gave nothing and the saved token has
-    /// run out. Open, the app would have answered, so the fault is its
-    /// service, not the sign-in; closed, opening it is the whole fix. The
-    /// hint this replaced sent people to open an app already open.
-    static func expiredTokenHint(_ local: AntigravityLocal.Reading) -> String {
         if case .noAnswer = local {
-            return L10n.t(
-                "Antigravity is open but its quota service did not answer, and the sign-in token it saved has expired. Try again in a moment, or restart Antigravity.",
-                "Antigravity 正在运行，但它的额度服务没有应答，保存的登录令牌也已过期。稍后再刷新，或重启 Antigravity。")
+            return .notConfigured(hint: L10n.t(
+                "Antigravity is open but its quota service did not answer. Try again in a moment, or install the Antigravity CLI (`agy`) and sign in.",
+                "Antigravity 正在运行，但它的额度服务没有应答。稍后再刷新，或者安装 Antigravity CLI（`agy`）并登录。"))
         }
-        return L10n.t(
-            "Antigravity isn't running, and the sign-in token it saved has expired. Open Antigravity and the quota shows again; no need to sign in.",
-            "Antigravity 没有运行，保存的登录令牌也已过期。打开 Antigravity 就能重新读到额度，不用重新登录。")
+        return .notConfigured(hint: L10n.t(
+            "Antigravity isn't running. Open it, or install the Antigravity CLI (`agy`) and sign in to read the quota without it.",
+            "Antigravity 没有运行。打开它，或者安装 Antigravity CLI（`agy`）并登录，之后不用打开应用也能读到额度。"))
     }
 
     // MARK: Response shapes

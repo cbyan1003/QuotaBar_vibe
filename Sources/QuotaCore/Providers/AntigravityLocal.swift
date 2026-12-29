@@ -38,6 +38,12 @@ enum AntigravityLocal {
 
     static let service = "exa.language_server_pb.LanguageServerService"
 
+    /// Gemini.app ships the same `agy` the CLI install does.
+    static var geminiAppPaths: [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return ["/Applications/Gemini.app", "\(home)/Applications/Gemini.app"]
+    }
+
     /// The app is on this Mac, signed in or not.
     static var isInstalled: Bool {
         let fm = FileManager.default
@@ -46,36 +52,66 @@ enum AntigravityLocal {
     }
 
     static func read() async -> Reading {
+        let found = await discover()
+        guard !found.servers.isEmpty || found.appRunning else { return .notRunning }
+        if let snapshot = await firstAnswer(found.servers, { scheme, port, server -> UsageSnapshot? in
+            guard let summary = await call("RetrieveUserQuotaSummary", scheme: scheme, port: port, server: server),
+                  var snapshot = try? parseSummary(summary)
+            else { return nil }
+            if let status = await call("GetUserStatus", scheme: scheme, port: port, server: server) {
+                (snapshot.planName, snapshot.account) = userStatus(status)
+            }
+            return snapshot
+        }) {
+            return .quota(snapshot)
+        }
+        return .noAnswer
+    }
+
+    /// The subscription and the signed-in address, without asking for a quota.
+    /// `agy usage` carries neither.
+    static func identity() async -> (plan: String?, account: String?) {
+        let found = await discover()
+        guard let status = await firstAnswer(found.servers, { scheme, port, server -> Data? in
+            await call("GetUserStatus", scheme: scheme, port: port, server: server)
+        }) else { return (nil, nil) }
+        return userStatus(status)
+    }
+
+    private struct Discovery {
+        var servers: [Server]
+        var appRunning: Bool
+    }
+
+    /// The app's language servers, tokens included. Antigravity 2.34 passes
+    /// the token in the server's environment instead of `--csrf_token`. Only
+    /// those servers' environments are read: `ps -E` for every process would
+    /// read every secret in every shell.
+    private static func discover() async -> Discovery {
         let list = await Task.detached { ToolRunner.run("/bin/ps", ["-ax", "-o", "pid=,command="], timeout: 5) }.value
         let text = list.map { String(decoding: $0.output, as: UTF8.self) } ?? ""
         var servers = servers(inProcessList: text)
-        // Antigravity 2.34 passes the token in the server's environment
-        // instead (see `servers`). Only those servers' environments are read:
-        // `ps -E` for every process would read every secret in every shell.
         for pid in unlabelledServers(inProcessList: text) {
             let own = await Task.detached {
                 ToolRunner.run("/bin/ps", ["-E", "-p", String(pid), "-o", "pid=,command="], timeout: 5)
             }.value
             servers += Self.servers(inProcessList: own.map { String(decoding: $0.output, as: UTF8.self) } ?? "")
         }
-        guard !servers.isEmpty || isAppRunning(inProcessList: text) else { return .notRunning }
+        return Discovery(servers: servers, appRunning: isAppRunning(inProcessList: text))
+    }
+
+    private static func firstAnswer<T>(_ servers: [Server], _ body: (String, Int, Server) async -> T?) async -> T? {
         for server in servers {
             let lsof = await Task.detached {
                 ToolRunner.run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p", String(server.pid)], timeout: 5)
             }.value
             for port in ports(inListing: lsof.map { String(decoding: $0.output, as: UTF8.self) } ?? "") {
                 for scheme in ["https", "http"] {
-                    guard let summary = await call("RetrieveUserQuotaSummary", scheme: scheme, port: port, server: server),
-                          var snapshot = try? parseSummary(summary)
-                    else { continue }
-                    if let status = await call("GetUserStatus", scheme: scheme, port: port, server: server) {
-                        (snapshot.planName, snapshot.account) = userStatus(status)
-                    }
-                    return .quota(snapshot)
+                    if let value = await body(scheme, port, server) { return value }
                 }
             }
         }
-        return .noAnswer
+        return nil
     }
 
     // MARK: Finding it
@@ -242,13 +278,19 @@ enum AntigravityLocal {
                 windows.append(UsageWindow(
                     title: "\(WindowTitle.forSeconds(seconds)) · \(scope)",
                     usedPercent: (1 - remaining) * 100,
-                    resetsAt: LocalCredentials.parseFlexibleISO(bucket.resetTime),
+                    resetsAt: resetDate(bucket.resetTime),
                     windowSeconds: seconds,
                     scope: scope))
             }
         }
         guard !windows.isEmpty else { throw ProviderError.badResponse }
         return UsageSnapshot(planName: plan, account: account, windows: windows)
+    }
+
+    /// A group nobody has used yet comes with `1970-01-01T00:00:00Z`.
+    static func resetDate(_ raw: String?) -> Date? {
+        guard let date = LocalCredentials.parseFlexibleISO(raw), date.timeIntervalSince1970 > 86_400 else { return nil }
+        return date
     }
 
     /// "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude and GPT".
@@ -272,13 +314,21 @@ enum AntigravityLocal {
         return nil
     }
 
-    /// `GetUserStatus`: the plan as the app names it and the signed-in address.
+    /// `GetUserStatus`: the signed-in address, and the subscription the app is
+    /// on. `userTier.name` is the Google AI plan ("Google AI Ultra").
+    /// `planInfo.planName` is an older Codeium tier that stays "Pro" on that
+    /// same account, so it is only the fallback.
     static func userStatus(_ data: Data) -> (plan: String?, account: String?) {
         guard let root = ProviderJSON.object(data) as? [String: Any],
               let status = root["userStatus"] as? [String: Any]
         else { return (nil, nil) }
-        let plan = ((status["planStatus"] as? [String: Any])?["planInfo"] as? [String: Any])?["planName"] as? String
+        let subscription = (status["userTier"] as? [String: Any])?["name"] as? String
+        let legacy = ((status["planStatus"] as? [String: Any])?["planInfo"] as? [String: Any])?["planName"] as? String
+        let plan = [subscription, legacy].compactMap { value -> String? in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }.first
         let email = status["email"] as? String
-        return (plan.flatMap { $0.isEmpty ? nil : $0 }, email.flatMap { $0.isEmpty ? nil : $0 })
+        return (plan, email.flatMap { $0.isEmpty ? nil : $0 })
     }
 }

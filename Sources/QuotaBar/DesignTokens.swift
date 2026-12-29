@@ -15,10 +15,13 @@ enum Design {
     static let space6: CGFloat = 24
 
     // Radius tiers.
-    static let radiusField: CGFloat = 7
+    /// Half of `fieldHeight`: controls are capsules, as macOS 26 draws them.
+    static let radiusField: CGFloat = 15
     static let radiusTile: CGFloat = 8
     static let radiusCard: CGFloat = 10
     static let radiusPanel: CGFloat = 14
+    /// The settings window's glass cards and its floating sidebar.
+    static let radiusGlass: CGFloat = 20
 
     // Settings window metrics. A form only reads as a form when every control
     // in it is the same height and starts at the same x.
@@ -42,52 +45,35 @@ enum Design {
     /// control beside it.
     static let rowLabelInset: CGFloat = 7
     static let labelColumn: CGFloat = 132
-    static let sidebarWidth: CGFloat = 180
+    static let sidebarWidth: CGFloat = 188
     /// Clears the traffic lights once the titlebar is transparent.
-    static let titlebarInset: CGFloat = 30
+    static let titlebarInset: CGFloat = 34
 
     /// Low-contrast fill used for cards and tiles.
     static let surface = Color.primary.opacity(0.05)
     static let surfaceStrong = Color.primary.opacity(0.08)
     static let track = Color.primary.opacity(0.15)
 
-    /// The settings window's content pane. Opaque, and deliberately not a
-    /// vibrancy view: the titlebar composites its own material over anything
-    /// translucent beneath it, which laid a 28pt lighter band across the top of
-    /// the pane. The black sidebar beside it showed no such band, because an
-    /// opaque fill blocks that compositing — so the pane gets one too, and the
-    /// window reads as a single surface. The light value is what the vibrancy
-    /// resolved to, so nothing else shifts.
+    /// The settings window's ground where vibrancy cannot be drawn: snapshots,
+    /// and Reduce Transparency. On screen it is `WindowBackdrop`.
     static var settingsBackground: Color {
-        // Dark is lifted off pure black on purpose: the sidebar beside it *is*
-        // pure black, and at 1C1C1E the two were a hairline apart.
         adaptive(light: "E9E8E8", dark: "242426")
     }
 
-    /// The settings sidebar is an always-dark surface, like the dock and the
-    /// widget. Its colours are therefore pinned, not adaptive: `Color.primary`
-    /// and `Design.accent` resolve against the *system* appearance and both go
-    /// black-on-black in light mode. Same trap as `ProviderGlyph`'s `tint`.
-    static let sidebarSurface = Color.black
-    static let sidebarInk = Color.white
-    static let sidebarInkDim = Color.white.opacity(0.55)
-
-    /// The lit rail segment behind the selected sidebar row. One token because
-    /// it is the only hue in the window that is a free choice — it is white
-    /// rather than a colour for the same reason `accent` is graphite: the pane
-    /// beside it carries eleven provider brand colours and a twelfth competing
-    /// hue makes none of them legible.
-    static let sidebarGlow = Color.white
-    /// One nav row. Taller than a menu row on purpose — the rail segment is a
-    /// fraction of the rail's height, and at 30pt it is too short to read as a
-    /// travelling light.
-    static let sidebarRow: CGFloat = 36
+    /// One nav row; the selection capsule is this tall.
+    static let sidebarRow: CGFloat = 34
 
     /// Specular edge on a glass surface, and the well behind a text field.
     /// Both are `Color.primary` derivatives so they invert with the appearance
     /// on their own — a fixed white hairline is invisible in light mode.
     static let glassEdge = Color.primary.opacity(0.12)
     static let fieldFill = Color.primary.opacity(0.04)
+
+    /// The sliding selection in a segmented control.
+    static let thumb = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.22) : NSColor(white: 1, alpha: 0.95)
+    })
 
     /// A switch that is on. The one place a hue other than graphite is the
     /// point: on/off has to read at a glance down a column of switches, and

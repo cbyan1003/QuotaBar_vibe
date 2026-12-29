@@ -43,37 +43,24 @@ final class AntigravityAccountsModel: ObservableObject {
         conversations = await vault.conversationCount()
     }
 
-    /// Every kept account but the signed-in one, read with its own token.
-    func readOthers() async {
-        guard !seeded else { return }
-        await reload()
-        let ids = others.map(\.id)
-        guard !ids.isEmpty else {
+    /// The list only. Another account's quota is not read from here: that
+    /// would send its saved token to Google. Switch to it, and the card
+    /// reads whatever `agy` or the open app reports. `plan` is the
+    /// subscription the latest reading found for the account in use.
+    func readOthers(plan: String? = nil) async {
+        if !seeded {
+            await reload()
             readings = [:]
-            return
         }
-        let vault = vault
-        var fresh: [String: Reading] = [:]
-        await withTaskGroup(of: (String, Reading).self) { group in
-            for id in ids {
-                group.addTask {
-                    do {
-                        let signIn = try await vault.credentials(for: id)
-                        let snapshot = try await AntigravityProvider.usage(accessToken: signIn.accessToken)
-                        await vault.note(plan: snapshot.planName, for: id)
-                        return (id, Reading(snapshot: snapshot))
-                    } catch {
-                        return (id, Reading(snapshot: nil, error: error.localizedDescription))
-                    }
-                }
-            }
-            for await (id, reading) in group {
-                var reading = reading
-                if reading.snapshot == nil { reading.snapshot = readings[id]?.snapshot }
-                fresh[id] = reading
-            }
-        }
-        readings = fresh
+        await notePlan(plan)
+    }
+
+    /// The saved row keeps the plan it was stored with. A later reading is
+    /// the one that knows the subscription, so the list follows it.
+    private func notePlan(_ plan: String?) async {
+        guard let plan, !plan.isEmpty, let activeID else { return }
+        guard saved.first(where: { $0.id == activeID })?.plan != plan else { return }
+        await vault.note(plan: plan, for: activeID)
         saved = await vault.accounts()
     }
 
@@ -130,6 +117,7 @@ extension UsageStore {
                 let name = antigravityAccounts.saved.first { $0.id == id }
                     .map { antigravityAccounts.label($0, masked: isPrivacyMasked) } ?? "Antigravity"
                 flashNotice(L10n.t("Switched to \(name)", "已切换到 \(name)"))
+                AntigravityProvider.invalidateCLICache()
                 antigravitySwitchNotice = reloaded
                     ? L10n.t(
                         "Antigravity now signs in as \(name). Its agent restarted with the new account; your conversations are all still there.",

@@ -83,6 +83,16 @@ final class AntigravityLocalTests: XCTestCase {
         XCTAssertNil(AntigravityLocal.userStatus(Data("{}".utf8)).plan)
     }
 
+    /// Google AI Ultra still reports `planName` "Pro". The subscription is `userTier`.
+    func testTheGoogleAISubscriptionWinsOverTheLegacyPlanName() {
+        let status = #"{"userStatus":{"email":"dev@example.com","planStatus":{"planInfo":{"teamsTier":"TEAMS_TIER_PRO","planName":"Pro"}},"userTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"}}}"#
+        let identity = AntigravityLocal.userStatus(Data(status.utf8))
+        XCTAssertEqual(identity.plan, "Google AI Ultra")
+        XCTAssertEqual(identity.account, "dev@example.com")
+        let blank = #"{"userStatus":{"planStatus":{"planInfo":{"planName":"Pro"}},"userTier":{"name":""}}}"#
+        XCTAssertEqual(AntigravityLocal.userStatus(Data(blank.utf8)).plan, "Pro")
+    }
+
     func testWindowLengths() {
         XCTAssertEqual(AntigravityLocal.windowSeconds("5h"), 18_000)
         XCTAssertEqual(AntigravityLocal.windowSeconds("weekly"), 604_800)
@@ -109,7 +119,7 @@ final class AntigravityLocalTests: XCTestCase {
     func testAnExpiredTokenSaysWhatIsTrue() {
         L10n.override = .en
         defer { L10n.override = .system }
-        XCTAssertTrue(AntigravityProvider.expiredTokenHint(.noAnswer).contains("is open"))
-        XCTAssertTrue(AntigravityProvider.expiredTokenHint(.notRunning).contains("isn't running"))
+        XCTAssertTrue(AntigravityProvider.failure(cli: .missing, local: .noAnswer).errorDescription?.contains("is open") == true)
+        XCTAssertTrue(AntigravityProvider.failure(cli: .missing, local: .notRunning).errorDescription?.contains("isn't running") == true)
     }
 }

@@ -105,6 +105,21 @@ public enum SpendMetric: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// What the open island shows.
+public enum IslandMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case quota
+    case tasks
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .quota: L10n.t("Quota", "额度")
+        case .tasks: L10n.t("Tasks", "任务")
+        }
+    }
+}
+
 /// How the island's panel draws a quota window, after codex-island's five —
 /// less its sparkline, which the owner dropped: a refresh-by-refresh line
 /// hardly moves inside a window and read as a flat bar. A saved "spark"
@@ -265,6 +280,12 @@ public struct ExperiencePrefs: Codable, Equatable, Sendable {
     public var islandSweepAlways: Bool = false
     /// The island opens for a few seconds when a window crosses its warning.
     public var islandAutoPeek: Bool = true
+    /// Closed, the island is its marks; the percentage and reset slide out on hover.
+    public var islandIconsOnly: Bool = true
+    /// The 800pt panel, providers named either side of the notch.
+    public var islandWidePanel: Bool = false
+    /// Quota tiles, or the running Claude Code and Codex sessions.
+    public var islandMode: IslandMode = .quota
     public var islandChart: IslandChartStyle = .stepped
     /// The desktop card lists the provider closest to its limit first.
     public var widgetSortsByUrgency: Bool = false
@@ -345,7 +366,7 @@ public struct ExperiencePrefs: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case resetTimeFormat, clockStyle, alwaysShowPace, urgencyStyle, tokenCounting, currency
         case panelDensity, showSpendCard, panelTranslucent, spendMetric, expandedCards, welcomeDismissed, providersDetected
-        case reduceMotion, islandGlow, islandSweepAlways, islandAutoPeek, islandChart, widgetSortsByUrgency
+        case reduceMotion, islandGlow, islandSweepAlways, islandAutoPeek, islandIconsOnly, islandWidePanel, islandMode, islandChart, widgetSortsByUrgency
         case deskCards, deskCardsMigrated
         case hideWhenSharing, hotkey, paceAlerts, localAPI, iCloudSync, proxy, betaUpdates
         case resetEffects, resetNotify, resetCreditNotify, resetCreditNotified, hiddenProviders, cardWindows, cardWindowsKnown, hiddenWindows
@@ -383,6 +404,9 @@ public struct ExperiencePrefs: Codable, Equatable, Sendable {
         islandGlow = value(.islandGlow, d.islandGlow)
         islandSweepAlways = value(.islandSweepAlways, d.islandSweepAlways)
         islandAutoPeek = value(.islandAutoPeek, d.islandAutoPeek)
+        islandIconsOnly = value(.islandIconsOnly, d.islandIconsOnly)
+        islandWidePanel = value(.islandWidePanel, d.islandWidePanel)
+        islandMode = choice(.islandMode, d.islandMode)
         islandChart = choice(.islandChart, d.islandChart)
         widgetSortsByUrgency = value(.widgetSortsByUrgency, d.widgetSortsByUrgency)
         deskCards = value(.deskCards, d.deskCards)

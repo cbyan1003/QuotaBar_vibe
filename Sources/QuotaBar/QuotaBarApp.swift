@@ -239,6 +239,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
+        if let index = arguments.firstIndex(of: "--usage-preview") {
+            let directory = index + 1 < arguments.count ? arguments[index + 1] : "./usage"
+            Snapshot.usagePreview(directory: directory)
+            NSApp.terminate(nil)
+            return
+        }
         if let index = arguments.firstIndex(of: "--icon-preview") {
             let directory = index + 1 < arguments.count ? arguments[index + 1] : "./icons"
             Snapshot.iconPreview(directory: directory)
@@ -406,6 +412,11 @@ final class Coordinators {
             self.sync(store: store)
         }
         status.start(store: store)
+        TaskCenter.shared.onLayoutChange = { [weak self] in self?.island.relayout() }
+        TaskCenter.shared.onAttention = { [weak self, weak store] in
+            guard let self, let store, store.experience.islandAutoPeek else { return }
+            self.island.peekForTask()
+        }
         store.onResets = { [weak self, weak store] events, before in
             guard let self, let store else { return }
             self.status.playReset(from: before)
@@ -447,6 +458,7 @@ final class Coordinators {
                 surfaces = nil
                 widgetRevision = -1
             }
+            syncTasks(store: store)
         }
         if store.experienceRevision != experienceRevision {
             experienceRevision = store.experienceRevision
@@ -455,6 +467,8 @@ final class Coordinators {
             }
             GlobalHotkey.shared.apply(store.experience.hotkey)
             LocalAPIServer.shared.apply(enabled: store.experience.localAPI, store: store)
+            syncTasks(store: store)
+            island.relayout()
         }
         guard !privacyMasked else { return }
         island.noteSeverity(store.islandSeverity, enabled: store.experience.islandAutoPeek)
@@ -463,6 +477,7 @@ final class Coordinators {
             island.sync(store: store)
             dock.sync(store: store)
             widget.sync(store: store)
+            syncTasks(store: store)
         }
         if store.widgetRevision != widgetRevision {
             widgetRevision = store.widgetRevision
@@ -476,5 +491,11 @@ final class Coordinators {
             islandRevision = store.islandRevision
             island.relayout()
         }
+    }
+
+    /// The task engine runs only while the island is open on tasks.
+    private func syncTasks(store: UsageStore) {
+        TaskCenter.shared.setRunning(
+            store.showsIsland && store.experience.islandMode == .tasks && !store.isPrivacyMasked)
     }
 }

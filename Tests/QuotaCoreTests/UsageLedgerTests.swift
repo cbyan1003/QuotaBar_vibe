@@ -100,6 +100,79 @@ final class UsageLedgerTests: XCTestCase {
         XCTAssertEqual(ledger.models(within: .cursor).count, 4)
     }
 
+    func testUsageDaysKeepEachPartBySourceAndModel() {
+        let calendar = Calendar.current
+        let today = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18))!
+        func key(_ offset: Int) -> String {
+            UsageArchive.dayKey(calendar.date(byAdding: .day, value: offset, to: today)!)
+        }
+        var archive = UsageArchive()
+        archive.days[key(0)] = [
+            CostSource.antigravity.rawValue: ["opus-high": ArchiveEntry(usd: 2, input: 100, output: 10, cacheRead: 900)],
+            CostSource.cursor.rawValue: [
+                "opus": ArchiveEntry(usd: 1, input: 25, output: 2),
+                "opus-xhigh": ArchiveEntry(input: 15, output: 2, cacheWrite: 7),
+            ],
+        ]
+        archive.days[key(-1)] = [
+            CostSource.codexCLI.rawValue: ["gpt": ArchiveEntry(cacheRead: 80)],
+        ]
+        // The 31st day back is outside a 30-day window.
+        archive.days[key(-30)] = [
+            CostSource.claudeCode.rawValue: ["sonnet": ArchiveEntry(input: 50, output: 50)],
+        ]
+
+        let start = calendar.date(byAdding: .day, value: -29, to: today)!
+        let days = archive.usageDays(from: start, through: today, calendar: calendar)
+        XCTAssertEqual(days.count, 30)
+        XCTAssertEqual(days.last?.start, today)
+
+        let last = days.last!
+        XCTAssertEqual(last.mix, TokenMix(input: 140, output: 14, cacheWrite: 7, cacheRead: 900, usd: 3))
+        XCTAssertEqual(last.sources(.billable).map(\.source), [.antigravity, .cursor])
+        XCTAssertEqual(last.bySource[.cursor], TokenMix(input: 40, output: 4, cacheWrite: 7, usd: 1))
+        // Effort levels fold into one row per CLI.
+        let cursorOpus = ModelKey(name: "opus", source: .cursor, folded: true)
+        XCTAssertEqual(last.byModel[cursorOpus]?.billable, 44)
+        XCTAssertEqual(last.models(.billable).first?.key, ModelKey(name: "opus", source: .antigravity, folded: true))
+
+        let cursorOnly = last.only(.cursor)
+        XCTAssertEqual(cursorOnly.mix.billable, 44)
+        XCTAssertEqual(Set(cursorOnly.byModel.keys), [cursorOpus])
+        XCTAssertEqual(last.mix.cacheHitRate!, 900.0 / 1040.0, accuracy: 0.000_1)
+
+        // A cache-only day counts with cache and is empty without it.
+        XCTAssertEqual(days[days.count - 2].mix.tokens(.billable), 0)
+        XCTAssertEqual(days[days.count - 2].mix.tokens(.all), 80)
+
+        let month = UsageSlice.folding(days)
+        XCTAssertEqual(month.mix.billable, 154)
+        XCTAssertNil(month.bySource[.claudeCode])
+        XCTAssertEqual(month.sources(.all).map(\.source), [.antigravity, .codexCLI, .cursor])
+    }
+
+    func testMonthsFoldDaysByCalendarMonth() {
+        let calendar = Calendar.current
+        func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day))!
+        }
+        var archive = UsageArchive()
+        archive.days[UsageArchive.dayKey(date(2026, 11, 30))] = [
+            CostSource.codexCLI.rawValue: ["gpt": ArchiveEntry(input: 4, output: 1)],
+        ]
+        archive.days[UsageArchive.dayKey(date(2026, 12, 1))] = [
+            CostSource.codexCLI.rawValue: ["gpt": ArchiveEntry(input: 6, output: 2)],
+        ]
+        archive.days[UsageArchive.dayKey(date(2026, 12, 2))] = [
+            CostSource.cursor.rawValue: ["a": ArchiveEntry(input: 1)],
+        ]
+        let days = archive.usageDays(from: date(2026, 11, 29), through: date(2026, 12, 2), calendar: calendar)
+        let months = UsageSlice.months(days, calendar: calendar)
+        XCTAssertEqual(months.map(\.start), [date(2026, 11, 1), date(2026, 12, 1)])
+        XCTAssertEqual(months.map(\.mix.input), [4, 7])
+        XCTAssertEqual(months[1].bySource[.codexCLI]?.output, 2)
+    }
+
     func testAFutureYearHasNoMonths() {
         let ledger = UsageLedger(year: 2027, days: [day(date(2027, 1, 1), claude: 5, codex: 0, usd: 0)], today: date(2026, 8, 1))
         XCTAssertTrue(ledger.months(calendar: calendar).isEmpty)

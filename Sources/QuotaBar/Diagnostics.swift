@@ -187,20 +187,11 @@ enum Diagnostics {
         if let current {
             print("  refresh token: \(current.refreshToken != nil ? "yes" : "no"), expires: \(current.expiry.map { "\($0)" } ?? "?")")
         }
-        print("installed OAuth client found: \(AntigravityTokenRefresh.installedClient() != nil)")
         let kept = await vault.accounts()
         print("kept accounts: \(kept.count)")
         for account in kept {
-            let reading: String
-            do {
-                let signIn = try await vault.credentials(for: account.id)
-                let snapshot = try await AntigravityProvider.usage(accessToken: signIn.accessToken)
-                let tightest = snapshot.windows.compactMap(\.usedPercent).max() ?? 0
-                reading = "\(snapshot.windows.count) windows, tightest \(Int(tightest))% used"
-            } catch {
-                reading = "error: \(error.localizedDescription)"
-            }
-            print("  \(mask(account.email)) \(account.plan ?? "") — \(reading)")
+            let signedIn = account.id == current?.id ? "signed in" : "saved"
+            print("  \(mask(account.email)) \(account.plan ?? "") — \(signedIn)")
         }
         print("conversations (shared by every account): \(await vault.conversationCount())")
     }

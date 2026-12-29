@@ -200,7 +200,7 @@ struct ProviderCallout: View {
                 } else {
                     CalloutButton(symbol: "arrow.clockwise", help: L10n.t("Refresh \(id.displayName)", "刷新 \(id.displayName)")) {
                         refreshing = true
-                        store.refresh(id)
+                        store.refresh(id, ownerAsked: true)
                     }
                 }
                 // Only where there is something behind: a provider without
@@ -496,8 +496,8 @@ struct CalloutButton: View {
             .foregroundStyle(Color.primary.opacity(hovering ? 0.92 : 0.5))
             .frame(width: box, height: box)
             .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.primary.opacity(hovering ? 0.10 : 0)))
+                Circle()
+                    .fill(Color.primary.opacity(hovering ? 0.12 : 0)))
             .scaleEffect(pressed ? 0.88 : 1)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }

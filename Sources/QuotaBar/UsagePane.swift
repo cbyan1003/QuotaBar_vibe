@@ -10,7 +10,12 @@ import QuotaCore
 /// hue from the CLI that logged the day, intensity by rank among active days.
 struct UsagePane: View {
     @ObservedObject var store: UsageStore
-    @State private var tab: Tab = .heatmap
+    @State private var tab: Tab
+
+    init(store: UsageStore, tab: Tab = .heatmap) {
+        self.store = store
+        _tab = State(initialValue: tab)
+    }
 
     enum Tab: Hashable, CaseIterable {
         case heatmap
@@ -56,10 +61,12 @@ struct UsagePane: View {
         if !store.logsReady || !store.ledger.hasData {
             placeholder
         } else {
-            MonthlyUsageCard(ledger: store.ledger)
             switch tab {
-            case .heatmap: HeatmapCards(ledger: store.ledger)
-            case .volume: VolumeCards(ledger: store.ledger)
+            case .heatmap:
+                MonthlyUsageCard(ledger: store.ledger)
+                HeatmapCards(ledger: store.ledger)
+            case .volume:
+                VolumeCards(archive: store.archive)
             }
         }
         Color.clear.frame(height: 0).onAppear { store.wantLedger() }
@@ -756,116 +763,639 @@ private struct MonthlyUsageCard: View {
 
 // MARK: - Volume
 
-/// The figures behind the grid: today, this week, this month, this year —
-/// per CLI in its colour, with the estimate under each — then the models
-/// for one chosen period. The token mix itself is the monthly chart.
+/// The stretch a Volume figure covers. Today and the rolling 7 and 30 days
+/// end today; the year starts on 1 January.
+private enum VolumeSpan: CaseIterable, Hashable {
+    case today
+    case week
+    case month
+    case year
+
+    var title: String {
+        switch self {
+        case .today: L10n.t("Today", "今天")
+        case .week: L10n.t("Last 7 days", "近 7 天")
+        case .month: L10n.t("Last 30 days", "近 30 天")
+        case .year: L10n.t("This year", "今年")
+        }
+    }
+}
+
+/// Hue says which CLI, strength says which part: input solid, output at
+/// half, cache faint. The CLI accents already take five hues, and a second
+/// set for the parts collided with them (Codex blue against input blue).
+private enum PartInk {
+    static let input = 1.0
+    static let output = 0.5
+    static let cache = 0.2
+
+    /// One CLI's parts in its colour, bottom of a stack first.
+    static func segments(_ mix: TokenMix, _ source: CostSource, _ counting: TokenCounting) -> [(color: Color, tokens: Int)] {
+        var out: [(color: Color, tokens: Int)] = [
+            (source.color.opacity(input), mix.input),
+            (source.color.opacity(output), mix.output),
+        ]
+        if counting == .all { out.append((source.color.opacity(cache), mix.cache)) }
+        return out.filter { $0.tokens > 0 }
+    }
+
+    /// Every CLI in `order`, each with its own parts.
+    static func segments(_ slice: UsageSlice, order: [CostSource], _ counting: TokenCounting) -> [(color: Color, tokens: Int)] {
+        order.flatMap { source in
+            slice.bySource[source].map { segments($0, source, counting) } ?? []
+        }
+    }
+
+    /// The key: the same three strengths in grey.
+    static func swatch(_ strength: Double) -> some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(Color.primary.opacity(0.75 * strength))
+            .overlay(
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(strength < 0.3 ? 0.3 : 0), lineWidth: 0.5))
+            .frame(width: 8, height: 8)
+    }
+}
+
+/// Every figure on the tab, as one card. The four periods are its tabs;
+/// the chart is the chosen period day by day (month by month for the year),
+/// and a column narrows the sources and models to that day. A source row
+/// narrows the whole card, periods and chart included, to one CLI, as a
+/// chip does on the heatmap. Read from the archive, where each CLI keeps
+/// its own input, output and cache, so nothing is split by share.
 private struct VolumeCards: View {
-    let ledger: UsageLedger
-    @State private var period: LedgerPeriod = .month
+    let archive: UsageArchive
+    let now: Date
+    @State private var span: VolumeSpan = .week
+    /// Input and output by default, whatever the app-wide counting: cache
+    /// reads are most of every token, and a stack that includes them leaves
+    /// input and output a sliver at the foot of each column.
+    @State private var counting: TokenCounting = .billable
+    @State private var focus: Date?
+    @State private var source: CostSource?
+
+    init(archive: UsageArchive, now: Date = Date()) {
+        self.archive = archive
+        self.now = now
+    }
+
+    private var calendar: Calendar { .current }
+    private var today: Date { calendar.startOfDay(for: now) }
 
     var body: some View {
-        SettingsCard(L10n.t("By period", "各周期用量")) {
-            block(nil)
-            ForEach(ledger.sources, id: \.source) { item in
+        let days = loadDays()
+        let columns = chartColumns(days)
+        let period = UsageSlice.folding(self.days(in: span, of: days))
+        let focused = focus.flatMap { start in columns.first { $0.start == start } }
+        let scope = focused ?? period
+        let shown = narrowed(scope)
+        let name = focused.map { title(of: $0.start) } ?? span.title
+        // The period's ranking, so a CLI keeps its place in every column.
+        let order = stackOrder(period)
+        SettingsCard(L10n.t("By period", "各周期用量"), help: help) {
+            VStack(alignment: .leading, spacing: Design.space4) {
+                tiles(days)
+                VStack(alignment: .leading, spacing: Design.space2) {
+                    let visible = columns.map(narrowed)
+                    chartHeader(visible)
+                    VolumeChart(
+                        columns: visible,
+                        order: order,
+                        counting: counting,
+                        monthly: span == .year,
+                        highlight: focus ?? (span == .today ? today : nil),
+                        today: today,
+                        title: title(of:),
+                        onSelect: { start in
+                            withAnimation(.easeOut(duration: 0.2)) { focus = focus == start ? nil : start }
+                        })
+                    legend(shown.mix)
+                }
                 Rule()
-                block(item.source)
+                sourceList(scope, name: name)
             }
         }
-        SettingsCard(L10n.t("Models in this period", "这个周期的模型")) {
-            breakdown
+        SettingsCard(modelTitle(name)) {
+            modelList(shown)
         }
     }
 
-    // MARK: Period figures
+    private var help: String {
+        L10n.t(
+            "Today, the last 7 days and the last 30 days end today; the year starts on 1 January. Click a period to chart it, a column to read that day (that month, for the year), and a source to narrow the whole card to it. Colour is the source; solid is fresh input, half-tone is output, faint is cache. Fresh input has cache reads taken out, so a cache hit is not counted twice. Costs are estimates at list prices, not a bill.",
+            "今天、近 7 天和近 30 天都算到今天，今年从 1 月 1 日算起。点一个周期看它的柱状图；点一根柱子只看那一天（今年是那个月）；点一个来源，整张卡片只看它。颜色是来源；实色是新输入，半透明是输出，淡色是缓存。新输入已去掉缓存读取，一次命中不会算两次。费用按公开价格估算，不是账单。")
+    }
 
-    private func block(_ source: CostSource?) -> some View {
-        let color = source?.color ?? .primary
-        return VStack(alignment: .leading, spacing: Design.space3) {
-            HStack(spacing: Design.space2) {
-                if let source {
-                    Circle().fill(color).frame(width: 7, height: 7)
-                    Text(source.displayName)
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(L10n.t(
-                        "\(ledger.activeDays(.source(source))) active days",
-                        "\(ledger.activeDays(.source(source))) 个活跃日"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(L10n.t("All CLIs", "全部"))
-                        .font(.system(size: 13, weight: .semibold))
-                }
-            }
-            HStack(alignment: .top, spacing: Design.space4) {
-                ForEach(LedgerPeriod.allCases) { period in
-                    let sum = ledger.sum(period, source: source)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: Design.space1) {
-                            SectionLabel(text: period.displayName)
-                            if let reset = resetLabel(period) {
-                                Text(reset)
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        BigFigure(count: sum.tokens, size: 26, color: color)
-                        Text(QuotaFormat.usd(sum.usd))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
+    // MARK: Data
+
+    /// The year so far, reaching back further when 30 days cross New Year.
+    private func loadDays() -> [UsageSlice] {
+        let yearStart = calendar.dateInterval(of: .year, for: today)?.start ?? today
+        let monthBack = calendar.date(byAdding: .day, value: -29, to: today) ?? today
+        return archive.usageDays(from: min(yearStart, monthBack), through: today, calendar: calendar)
+    }
+
+    private func days(in span: VolumeSpan, of days: [UsageSlice]) -> ArraySlice<UsageSlice> {
+        switch span {
+        case .today: return days.suffix(1)
+        case .week: return days.suffix(7)
+        case .month: return days.suffix(30)
+        case .year:
+            let start = calendar.dateInterval(of: .year, for: today)?.start ?? today
+            return days.drop { $0.start < start }
+        }
+    }
+
+    /// Today charts the week it ends, so it is read against the days before.
+    private func chartColumns(_ days: [UsageSlice]) -> [UsageSlice] {
+        switch span {
+        case .today, .week: Array(days.suffix(7))
+        case .month: Array(days.suffix(30))
+        case .year: UsageSlice.months(Array(self.days(in: .year, of: days)), calendar: calendar)
+        }
+    }
+
+    private func narrowed(_ slice: UsageSlice) -> UsageSlice {
+        source.map { slice.only($0) } ?? slice
+    }
+
+    private func stackOrder(_ period: UsageSlice) -> [CostSource] {
+        let ranked = period.sources(counting).map(\.source)
+        return ranked + CostSource.allCases.filter { !ranked.contains($0) }
+    }
+
+    // MARK: Periods
+
+    private func tiles(_ days: [UsageSlice]) -> some View {
+        HStack(spacing: Design.space2) {
+            ForEach(VolumeSpan.allCases, id: \.self) { item in
+                PeriodTile(
+                    title: item.title,
+                    mix: narrowed(UsageSlice.folding(self.days(in: item, of: days))).mix,
+                    counting: counting,
+                    color: source?.color ?? .primary,
+                    selected: item == span)
+                {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        span = item
+                        focus = nil
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
     }
 
-    /// "↻ 19h": how long until the period rolls over.
-    private func resetLabel(_ period: LedgerPeriod) -> String? {
-        let calendar = Calendar.current
-        let now = Date()
-        let end: Date?
-        switch period {
-        case .today: end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))
-        case .week: end = calendar.dateInterval(of: .weekOfYear, for: now)?.end
-        case .month: end = calendar.dateInterval(of: .month, for: now)?.end
-        case .year: end = calendar.dateInterval(of: .year, for: now)?.end
-        }
-        guard let end else { return nil }
-        let hours = Int(end.timeIntervalSince(now) / 3600)
-        return "↻ " + (hours < 48 ? "\(max(1, hours))h" : "\(hours / 24)d")
-    }
+    // MARK: Chart
 
-    // MARK: Breakdown for one period
-
-    private var breakdown: some View {
-        let sum = ledger.sum(period)
-        return VStack(alignment: .leading, spacing: Design.space3) {
+    private func chartHeader(_ columns: [UsageSlice]) -> some View {
+        let peak = columns.map { $0.mix.tokens(counting) }.max() ?? 0
+        return HStack(alignment: .center, spacing: Design.space2) {
+            Text(span == .year ? L10n.t("By month", "按月") : L10n.t("By day", "按天"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            if peak > 0 {
+                Text(L10n.t("peak \(QuotaFormat.compact(peak))", "峰值 \(QuotaFormat.compact(peak))"))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: Design.space2)
             GlassSegmented(
-                options: LedgerPeriod.allCases.map { (value: $0, label: $0.displayName) },
-                selection: period,
-                onSelect: { period = $0 })
-            .frame(width: 300)
-            let models = ledger.models(days: ledger.days(in: period), folded: true).prefix(6)
-            if !models.isEmpty {
-                Rule()
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(models), id: \.key) { row in
-                        HStack(spacing: Design.space2) {
-                            Circle().fill(row.key.source.color).frame(width: 6, height: 6)
-                            Text(row.key.name)
-                                .font(.system(size: 12, design: .monospaced))
-                                .lineLimit(1)
-                            Spacer(minLength: Design.space2)
-                            Text(QuotaFormat.compact(row.tokens))
-                                .font(.system(size: 12, design: .monospaced))
-                            Text(share(row.tokens, of: sum.tokens))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 36, alignment: .trailing)
-                        }
+                options: [
+                    (value: TokenCounting.billable, label: L10n.t("Input + output", "输入 + 输出")),
+                    (value: TokenCounting.all, label: L10n.t("With cache", "含缓存")),
+                ],
+                selection: counting,
+                onSelect: { value in withAnimation(.easeOut(duration: 0.2)) { counting = value } })
+            .frame(width: 210)
+        }
+    }
+
+    private func legend(_ mix: TokenMix) -> some View {
+        HStack(spacing: Design.space4) {
+            legendItem(L10n.t("Fresh input", "新输入"), mix.input, PartInk.input, counted: true)
+            legendItem(L10n.t("Output", "输出"), mix.output, PartInk.output, counted: true)
+            legendItem(L10n.t("Cache", "缓存"), mix.cache, PartInk.cache, counted: counting == .all)
+                .help(L10n.t(
+                    "Cache write \(QuotaFormat.compact(mix.cacheWrite)) · cache read \(QuotaFormat.compact(mix.cacheRead))",
+                    "缓存写入 \(QuotaFormat.compact(mix.cacheWrite)) · 缓存读取 \(QuotaFormat.compact(mix.cacheRead))"))
+            Spacer(minLength: 0)
+            if let rate = mix.cacheHitRate {
+                let percent = "\(Int((rate * 100).rounded()))%"
+                Text(L10n.t("Cache hit \(percent)", "缓存命中 \(percent)"))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .help(L10n.t(
+                        "How much of the prompt side came from cache: cache reads over fresh input plus cache reads.",
+                        "输入侧有多少来自缓存：缓存读取 ÷（新输入 + 缓存读取）。"))
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private func legendItem(_ label: String, _ count: Int, _ strength: Double, counted: Bool) -> some View {
+        HStack(spacing: 5) {
+            PartInk.swatch(strength)
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text(QuotaFormat.compact(count))
+                .font(.system(size: 11, weight: counted ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(counted ? Color.primary : Color.secondary)
+        }
+    }
+
+    // MARK: Sources
+
+    private func sourceList(_ scope: UsageSlice, name: String) -> some View {
+        let rows = scope.sources(counting)
+        let peak = rows.map { $0.mix.tokens(counting) }.max() ?? 0
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: Design.space2) {
+                Text(L10n.t("By source · \(name)", "按来源 · \(name)"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                if focus != nil {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) { focus = nil }
+                    } label: {
+                        Label(span.title, systemImage: "arrow.uturn.backward")
+                            .font(.system(size: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help(L10n.t("Back to the whole period", "回到整个周期"))
+                }
+                Spacer(minLength: Design.space2)
+                SourceColumns.header
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 4)
+            if rows.isEmpty {
+                Text(L10n.t("No usage in this range.", "这段时间没有用量。"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+            }
+            ForEach(rows, id: \.source) { row in
+                SourceRow(
+                    source: row.source,
+                    mix: row.mix,
+                    counting: counting,
+                    peak: peak,
+                    state: source == nil ? .normal : source == row.source ? .on : .off)
+                {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        source = source == row.source ? nil : row.source
                     }
                 }
             }
+        }
+    }
+
+    // MARK: Models
+
+    private func modelTitle(_ name: String) -> String {
+        let scope = source.map { "\(name) · \($0.displayName)" } ?? name
+        return L10n.t("Models · \(scope)", "模型 · \(scope)")
+    }
+
+    private func modelList(_ scope: UsageSlice) -> some View {
+        let rows = Array(scope.models(counting).prefix(8))
+        let total = scope.mix.tokens(counting)
+        let peak = rows.first?.mix.tokens(counting) ?? 0
+        return VStack(alignment: .leading, spacing: 6) {
+            if rows.isEmpty {
+                Text(L10n.t("No usage in this range.", "这段时间没有用量。"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(rows, id: \.key) { row in
+                let count = row.mix.tokens(counting)
+                HStack(spacing: Design.space2) {
+                    Circle().fill(row.key.source.color).frame(width: 6, height: 6)
+                    Text(displayName(row.key))
+                        .font(.system(size: 12, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if source == nil {
+                        Text(row.key.source.displayName)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: Design.space2)
+                    MixBar(segments: PartInk.segments(row.mix, row.key.source, counting), peak: peak)
+                        .frame(width: 120)
+                    Text(QuotaFormat.compact(count))
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 56, alignment: .trailing)
+                    Text(share(count, of: total))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, alignment: .trailing)
+                }
+                .help(mixDetail(row.mix))
+            }
+        }
+    }
+
+    /// The source is named beside the row, so its prefix is not repeated.
+    private func displayName(_ key: ModelKey) -> String {
+        let prefix = key.source.rawValue + "/"
+        return key.name.hasPrefix(prefix) ? String(key.name.dropFirst(prefix.count)) : key.name
+    }
+
+    // MARK: Labels
+
+    /// "Today", "Yesterday", "Dec 14 Sun"; a month for the year's columns.
+    private func title(of start: Date) -> String {
+        if span == .year {
+            let format = DateFormatter()
+            format.locale = L10n.locale
+            format.setLocalizedDateFormatFromTemplate("MMM")
+            return format.string(from: start)
+        }
+        if calendar.isDate(start, inSameDayAs: today) { return L10n.t("Today", "今天") }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: today),
+           calendar.isDate(start, inSameDayAs: yesterday)
+        {
+            return L10n.t("Yesterday", "昨天")
+        }
+        let format = DateFormatter()
+        format.locale = L10n.locale
+        format.setLocalizedDateFormatFromTemplate("MMMdEEE")
+        return format.string(from: start)
+    }
+}
+
+/// "Fresh input 40.9M · output 3.9M · cache write … · $595.58" — what a
+/// bar or a row holds, for its tooltip.
+private func mixDetail(_ mix: TokenMix) -> String {
+    L10n.t(
+        "Fresh input \(QuotaFormat.compact(mix.input)) · output \(QuotaFormat.compact(mix.output)) · cache write \(QuotaFormat.compact(mix.cacheWrite)) · cache read \(QuotaFormat.compact(mix.cacheRead)) · \(QuotaFormat.usd(mix.usd))",
+        "新输入 \(QuotaFormat.compact(mix.input)) · 输出 \(QuotaFormat.compact(mix.output)) · 缓存写入 \(QuotaFormat.compact(mix.cacheWrite)) · 缓存读取 \(QuotaFormat.compact(mix.cacheRead)) · \(QuotaFormat.usd(mix.usd))")
+}
+
+/// A period as a tab: its total in the chosen counting, fresh input and
+/// output under it, then the estimate.
+private struct PeriodTile: View {
+    let title: String
+    let mix: TokenMix
+    let counting: TokenCounting
+    let color: Color
+    let selected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Design.radiusTile, style: .continuous)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 5) {
+                SectionLabel(text: title)
+                BigFigure(count: mix.tokens(counting), size: 22, color: color)
+                HStack(spacing: 6) {
+                    part(L10n.t("in", "入"), mix.input)
+                    part(L10n.t("out", "出"), mix.output)
+                }
+                .minimumScaleFactor(0.75)
+                Text(QuotaFormat.usd(mix.usd))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Design.space3)
+            .padding(.vertical, Design.space2 + 2)
+            .background(shape.fill(selected ? Design.surfaceStrong : hovering ? Design.surface : Color.clear))
+            .overlay(shape.strokeBorder(Color.primary.opacity(selected ? 0.18 : 0.07), lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(mixDetail(mix))
+    }
+
+    private func part(_ label: String, _ count: Int) -> some View {
+        HStack(spacing: 3) {
+            Text(label)
+                .foregroundStyle(.tertiary)
+            Text(QuotaFormat.compact(count))
+                .foregroundStyle(.secondary)
+        }
+        .font(.system(size: 10, design: .monospaced))
+        .lineLimit(1)
+    }
+}
+
+/// Stacked parts as one bar, its length its share of `peak`.
+private struct MixBar: View {
+    let segments: [(color: Color, tokens: Int)]
+    let peak: Int
+
+    var body: some View {
+        GeometryReader { proxy in
+            let scale = proxy.size.width / CGFloat(max(1, peak))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Design.track.opacity(0.5))
+                HStack(spacing: 0) {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, part in
+                        part.color.frame(width: max(1, CGFloat(part.tokens) * scale))
+                    }
+                }
+                .clipShape(Capsule())
+            }
+        }
+        .frame(height: 6)
+    }
+}
+
+/// The figure columns a source row lines up under.
+private enum SourceColumns {
+    static let amount: CGFloat = 58
+    static let money: CGFloat = 64
+
+    static var header: some View {
+        HStack(spacing: Design.space2) {
+            title(L10n.t("Input", "新输入"), PartInk.input, width: amount)
+            title(L10n.t("Output", "输出"), PartInk.output, width: amount)
+            title(L10n.t("Cache", "缓存"), PartInk.cache, width: amount)
+            title(L10n.t("Est.", "估算"), nil, width: money)
+        }
+    }
+
+    private static func title(_ text: String, _ strength: Double?, width: CGFloat) -> some View {
+        HStack(spacing: 4) {
+            if let strength { PartInk.swatch(strength) }
+            Text(text).lineLimit(1)
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .frame(width: width, alignment: .trailing)
+    }
+}
+
+/// One CLI in the chosen scope. Click it and the whole card shows it alone.
+private struct SourceRow: View {
+    enum State { case normal, on, off }
+
+    let source: CostSource
+    let mix: TokenMix
+    let counting: TokenCounting
+    let peak: Int
+    let state: State
+    let action: () -> Void
+
+    @SwiftUI.State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Design.space2) {
+                Circle().fill(source.color).frame(width: 7, height: 7)
+                Text(source.displayName)
+                    .font(.system(size: 12, weight: state == .on ? .semibold : .medium))
+                    .lineLimit(1)
+                    .frame(width: 92, alignment: .leading)
+                MixBar(segments: PartInk.segments(mix, source, counting), peak: peak)
+                    .frame(maxWidth: .infinity)
+                amount(mix.input, width: SourceColumns.amount, strong: true)
+                amount(mix.output, width: SourceColumns.amount, strong: true)
+                amount(mix.cache, width: SourceColumns.amount, strong: false)
+                Text(QuotaFormat.usd(mix.usd))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: SourceColumns.money, alignment: .trailing)
+            }
+            .padding(.vertical, 5)
+            .padding(.horizontal, 6)
+            .background(
+                RoundedRectangle(cornerRadius: Design.radiusTile - 2, style: .continuous)
+                    .fill(state == .on ? source.color.opacity(0.14) : hovering ? Design.surface : Color.clear))
+            .opacity(state == .off ? 0.45 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(state == .on
+            ? L10n.t("Show every source", "显示全部来源")
+            : L10n.t("Only \(source.displayName)", "只看 \(source.displayName)"))
+    }
+
+    private func amount(_ count: Int, width: CGFloat, strong: Bool) -> some View {
+        Text(QuotaFormat.compact(count))
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(strong ? Color.primary : Color.secondary)
+            .lineLimit(1)
+            .frame(width: width, alignment: .trailing)
+    }
+}
+
+/// The chosen period, one column a day (a month for the year), each CLI
+/// stacked in its colour in the period's order.
+private struct VolumeChart: View {
+    let columns: [UsageSlice]
+    let order: [CostSource]
+    let counting: TokenCounting
+    let monthly: Bool
+    /// Drawn at full strength while the rest dim; nil draws them all.
+    let highlight: Date?
+    let today: Date
+    let title: (Date) -> String
+    let onSelect: (Date) -> Void
+
+    private let barArea: CGFloat = 112
+
+    var body: some View {
+        let peak = max(1, columns.map { $0.mix.tokens(counting) }.max() ?? 1)
+        HStack(alignment: .bottom, spacing: columns.count > 12 ? 3 : 10) {
+            ForEach(Array(columns.enumerated()), id: \.element.id) { index, column in
+                VolumeColumn(
+                    segments: PartInk.segments(column, order: order, counting),
+                    height: barArea * CGFloat(column.mix.tokens(counting)) / CGFloat(peak),
+                    area: barArea,
+                    dimmed: highlight.map { $0 != column.start } ?? false,
+                    label: label(index, column.start),
+                    detail: detail(column))
+                {
+                    onSelect(column.start)
+                }
+            }
+        }
+    }
+
+    /// Every column on a week or a year; on 30 days, today and each week back.
+    private func label(_ index: Int, _ start: Date) -> String {
+        if monthly { return title(start) }
+        if columns.count <= 12 {
+            return Calendar.current.isDate(start, inSameDayAs: today) ? L10n.t("Today", "今天") : QuotaFormat.shortDay(start)
+        }
+        return (columns.count - 1 - index) % 7 == 0 ? QuotaFormat.shortDay(start) : ""
+    }
+
+    /// The day's total, then each CLI on its own line.
+    private func detail(_ column: UsageSlice) -> String {
+        var lines = ["\(title(column.start)) · \(mixDetail(column.mix))"]
+        for item in column.sources(counting) {
+            lines.append(L10n.t(
+                "\(item.source.displayName): in \(QuotaFormat.compact(item.mix.input)) · out \(QuotaFormat.compact(item.mix.output))",
+                "\(item.source.displayName)：入 \(QuotaFormat.compact(item.mix.input)) · 出 \(QuotaFormat.compact(item.mix.output))"))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+private struct VolumeColumn: View {
+    let segments: [(color: Color, tokens: Int)]
+    let height: CGFloat
+    let area: CGFloat
+    let dimmed: Bool
+    let label: String
+    let detail: String
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                ZStack(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(hovering ? Color.primary.opacity(0.06) : Color.clear)
+                    bar
+                        .frame(maxWidth: 26)
+                }
+                .frame(height: area)
+                Text(label)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(height: 11)
+            }
+            .frame(maxWidth: .infinity)
+            .opacity(dimmed && !hovering ? 0.35 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(detail)
+    }
+
+    @ViewBuilder
+    private var bar: some View {
+        let total = segments.reduce(0) { $0 + $1.tokens }
+        if total == 0 {
+            Capsule().fill(Design.track).frame(height: 2)
+        } else {
+            let shown = max(3, height)
+            VStack(spacing: 0) {
+                ForEach(Array(segments.reversed().enumerated()), id: \.offset) { _, part in
+                    part.color.frame(height: max(1, shown * CGFloat(part.tokens) / CGFloat(total)))
+                }
+            }
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, topTrailingRadius: 3, style: .continuous))
         }
     }
 }
@@ -923,7 +1453,7 @@ struct ResetCalendarCard: View {
                 let shown = QuotaFormat.percent(store.meterMode.shownPercent(fromUsed: used))
                 Text(store.meterMode == .remaining ? L10n.t("\(shown) left", "剩余 \(shown)") : L10n.t("\(shown) used", "已用 \(shown)"))
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(used >= 90 ? Color(hex: "E5484D") : used >= 70 ? Color(hex: "F5A524") : .secondary)
+                    .foregroundStyle(Palette.figure(store.alertSettings.band(for: used), rest: .secondary))
             }
         }
     }

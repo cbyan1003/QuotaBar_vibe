@@ -35,13 +35,16 @@ if [ "${UNIVERSAL:-1}" = "1" ]; then
 fi
 # ${ARCHS[@]+...}: bash 3.2 treats an empty array as unbound under set -u.
 swift build -c "$CONFIG" ${ARCHS[@]+"${ARCHS[@]}"} --product QuotaBar
+swift build -c "$CONFIG" ${ARCHS[@]+"${ARCHS[@]}"} --product QuotaBarHook
 BIN="$(swift build -c "$CONFIG" ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)/QuotaBar"
+HOOK_BIN="$(dirname "$BIN")/QuotaBarHook"
 echo "Architectures: $(lipo -archs "$BIN")"
 
 APP=QuotaBar.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/QuotaBar"
+cp "$HOOK_BIN" "$APP/Contents/MacOS/QuotaBarHook"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # Stamp when this bundle was actually assembled. The version alone does not
 # answer "is this the build I just made?" during a dev loop, and it does not
@@ -114,15 +117,17 @@ fi
 
 if [ -n "$SIGN_ID" ]; then
   echo "Signing as: $SIGN_ID"
+  # The hook is nested code, so it is signed before the bundle that contains it.
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP/Contents/MacOS/QuotaBarHook"
   # --options runtime is what notarization requires; --timestamp gets the secure
   # timestamp that keeps the signature valid after the certificate expires.
-  # No --deep: it is deprecated and this bundle has no nested code anyway.
   codesign --force --options runtime --timestamp \
     --entitlements "$ENTITLEMENTS" \
     --sign "$SIGN_ID" "$APP"
   SIGNED_PROPERLY=1
 else
   echo "No Developer ID certificate found — falling back to ad-hoc (this Mac only)."
+  codesign --force --sign - "$APP/Contents/MacOS/QuotaBarHook"
   codesign --force --sign - "$APP"
   SIGNED_PROPERLY=0
 fi

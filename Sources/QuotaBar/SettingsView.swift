@@ -127,6 +127,7 @@ struct SettingsView: View {
     var scrollable = true
 
     @State private var section: SettingsSection
+    @Namespace private var navSelection
     private let initialExpanded: ProviderID?
 
     init(
@@ -170,14 +171,19 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
     private var backdrop: some View {
-        Design.settingsBackground
+        if isRendering {
+            Design.settingsBackground
+        } else {
+            WindowBackdrop()
+        }
     }
 
     @ViewBuilder
     private var chrome: some View {
         if !isRendering {
-            WindowChrome()
+            WindowChrome(translucent: true)
         }
     }
 
@@ -198,7 +204,10 @@ struct SettingsView: View {
         .padding(Design.space2)
         .padding(.top, Design.titlebarInset)
         .frame(width: Design.sidebarWidth)
-        .background(Design.sidebarSurface)
+        // Floating: inset from the window's edges, so the glass has an edge
+        // of its own all the way round.
+        .glassSurface(radius: Design.radiusGlass)
+        .padding([.leading, .vertical], Design.space2)
     }
 
     private var identity: some View {
@@ -206,7 +215,7 @@ struct SettingsView: View {
             appIcon
             Text("QuotaBar")
                 .font(Design.wordmark(size: 16))
-                .foregroundStyle(Design.sidebarInk)
+                .foregroundStyle(Color.primary)
             Spacer(minLength: 0)
         }
     }
@@ -224,7 +233,7 @@ struct SettingsView: View {
         }
         .font(.system(size: 10))
         .monospacedDigit()
-        .foregroundStyle(Design.sidebarInkDim)
+        .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Design.space3 + 2)
         .padding(.bottom, Design.space2)
@@ -241,37 +250,28 @@ struct SettingsView: View {
                 .frame(width: 28, height: 28)
         } else {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Design.sidebarInk)
+                .fill(Design.accent)
                 .frame(width: 28, height: 28)
                 .overlay {
                     Image(systemName: "chart.bar.fill")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Design.sidebarSurface)
+                        .foregroundStyle(Design.ink)
                 }
         }
     }
 
-    /// The rail sits behind the rows rather than beside them, so its bloom
-    /// spills under the label the way real light would. It is drawn once for
-    /// the whole list: the lit segment travels between rows, so it cannot
-    /// belong to any one of them.
     private var nav: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 2) {
             ForEach(SettingsSection.visible) { item in
                 sidebarItem(item)
             }
-        }
-        .background(alignment: .topLeading) {
-            SidebarRail(
-                count: SettingsSection.visible.count,
-                index: SettingsSection.visible.firstIndex(of: section) ?? 0)
         }
     }
 
     private func sidebarItem(_ item: SettingsSection) -> some View {
         let isSelected = item == section
         return Button {
-            section = item
+            withAnimation(Motion.animation(.snappy(duration: 0.28))) { section = item }
         } label: {
             HStack(spacing: Design.space2 + 2) {
                 Image(systemName: item.symbol)
@@ -283,19 +283,23 @@ struct SettingsView: View {
                 if item == .providers {
                     Text("\(store.enabled.count)")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Design.sidebarInkDim)
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.leading, Design.space3 + 2)
             .padding(.trailing, Design.space2 + 2)
             .frame(height: Design.sidebarRow)
-            // No filled block: the rail is what marks the selection, and a
-            // block would fight it. Grey to white is the second half of that.
-            .foregroundStyle(isSelected ? Design.sidebarGlow : Design.sidebarInkDim)
+            .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.65))
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.10))
+                        .matchedGeometryEffect(id: "selection", in: navSelection)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.25), value: isSelected)
     }
 
     // MARK: Detail
@@ -318,8 +322,8 @@ struct SettingsView: View {
                     .help(section.subtitle)
             }
             .padding(.horizontal, Design.space6)
-            .padding(.top, Design.titlebarInset)
-            .padding(.bottom, Design.space4)
+            .padding(.top, Design.titlebarInset - Design.space2)
+            .padding(.bottom, Design.space1)
 
             if scrollable {
                 // `.never`, not `.hidden`: hidden still flashes the bar
@@ -346,9 +350,12 @@ struct SettingsView: View {
             pane
         }
         .padding(.horizontal, Design.space6)
+        // Room above the first card for its shadow, which the scroll view clips.
+        .padding(.top, Design.space3)
         .padding(.bottom, Design.space6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassGroup()
+        // No `glassGroup()`: a container draws every glass shape under it in
+        // one layer, and the buttons inside the cards are glass as well.
     }
 
     @ViewBuilder

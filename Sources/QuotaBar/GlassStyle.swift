@@ -4,7 +4,7 @@ import QuotaCore
 
 // MARK: - Liquid Glass
 
-/// The settings window is the one surface that opts into Liquid Glass.
+/// Where the settings window and the menu panel get their Liquid Glass.
 ///
 /// `glassEffect` ships in macOS 26 and the deployment target is macOS 14, so
 /// every call site goes through here rather than scattering `if #available`
@@ -14,9 +14,8 @@ import QuotaCore
 ///
 /// Scope is deliberate. The edge dock and its callout, the notch island and
 /// the desktop widget stay on flat dark surfaces: glass there was tried, and
-/// over a light window the numbers disappeared. The menu panel is one pane of
-/// Liquid Glass that follows the system appearance, with a wash thick enough
-/// to keep the figures readable and the cards as platters on it, not lenses.
+/// over a light window the numbers disappeared. The menu panel is a stack of
+/// separate glass modules (`menuGlassCard`) with nothing behind them.
 /// A settings window is always over the desktop *and* always in front, so its
 /// cards are glass too.
 // `Glass` is in the macOS 26 SDK. QuotaBar compiles in Swift 5 language mode,
@@ -174,7 +173,10 @@ struct GlassActionStyle: ButtonStyle {
             .padding(.horizontal, compact ? Design.space3 : Design.space3 + Design.space1)
             .frame(minWidth: compact ? 0 : 76, minHeight: Design.fieldHeight)
             .foregroundStyle(prominent ? Design.ink : (destructive ? Color(hex: "E5484D") : Color.primary))
-            .controlChrome(fill: prominent ? Design.accent : Design.fieldFill, edge: !prominent)
+            .glassSurface(
+                radius: Design.radiusField,
+                tint: prominent ? Design.accent : nil,
+                interactive: isEnabled)
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
             .contentShape(RoundedRectangle(cornerRadius: Design.radiusField, style: .continuous))
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -210,7 +212,13 @@ extension View {
 /// the debug window (`--settings-window`), whose window exists before the
 /// hosting view is installed, and silently did nothing in the one users open.
 struct WindowChrome: NSViewRepresentable {
+    /// Lets the desktop through, for a window whose content is glass over a
+    /// `WindowBackdrop`.
+    var translucent = false
+
     final class Anchor: NSView {
+        var translucent = false
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
@@ -233,7 +241,16 @@ struct WindowChrome: NSViewRepresentable {
             // this should never show — but if AppKit ever leaves a strip of
             // window background uncovered again, it reads as part of the
             // sidebar rather than as a second title bar.
-            window.backgroundColor = .black
+            window.backgroundColor = translucent ? .clear : .black
+            window.isOpaque = !translucent
+            if translucent, window.toolbar == nil {
+                // Empty: it is here for the taller titlebar, which sets the
+                // traffic lights in from the corner, inside the sidebar.
+                let toolbar = NSToolbar(identifier: "QuotaBar.Chrome")
+                toolbar.allowsUserCustomization = false
+                window.toolbar = toolbar
+                window.toolbarStyle = .unified
+            }
             // `fullSizeContentView` arrives after the hosting view has already
             // been laid out against the old, titlebar-inset content rect. Ask
             // for a fresh pass so the content actually reaches the top edge.
@@ -283,8 +300,26 @@ struct WindowChrome: NSViewRepresentable {
         }
     }
 
-    func makeNSView(context: Context) -> NSView { Anchor(frame: .zero) }
+    func makeNSView(context: Context) -> NSView {
+        let anchor = Anchor(frame: .zero)
+        anchor.translucent = translucent
+        return anchor
+    }
     func updateNSView(_ view: NSView, context: Context) {}
+}
+
+/// The desktop, blurred behind the whole window, so the glass over it has
+/// colour to refract. AppKit makes it opaque under Reduce Transparency.
+struct WindowBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .underWindowBackground
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 // MARK: - Form primitives
@@ -411,7 +446,7 @@ struct SettingsCard<Content: View>: View {
                     .padding(Design.space3)
             }
         }
-        .glassSurface(radius: Design.radiusPanel)
+        .glassSurface(radius: Design.radiusGlass)
     }
 }
 
@@ -511,14 +546,13 @@ struct GlassSegmented<Value: Hashable>: View {
                         .frame(height: Design.fieldHeight - Design.controlInset * 2)
                         .background {
                             if isSelected {
-                                RoundedRectangle(
-                                    cornerRadius: Design.radiusField - Design.controlInset,
-                                    style: .continuous)
-                                    .fill(Design.accent)
+                                Capsule()
+                                    .fill(Design.thumb)
+                                    .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
                                     .matchedGeometryEffect(id: "selection", in: namespace)
                             }
                         }
-                        .foregroundStyle(isSelected ? Design.ink : Color.primary)
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -824,88 +858,5 @@ struct StatusPill: View {
         .padding(.vertical, 3)
         .background(
             Capsule().fill(colour.opacity(tone == .idle ? 0.08 : 0.14)))
-    }
-}
-
-// MARK: - Sidebar rail
-
-/// The sidebar's selection: a hairline rail with a lit segment that travels to
-/// the selected row.
-///
-/// Three layers are what make it read as light rather than as a painted tick,
-/// and dropping any one of them collapses the effect:
-///
-/// - the rail, faded out at both ends so it has no hard start or stop
-/// - the segment, faded the same way along its own length
-/// - a blurred bloom behind the segment, plus a horizontal bleed spilling right
-///   under the label
-///
-/// The rail is drawn once for the whole list and sits *behind* the rows, so the
-/// bleed falls under the label the way real light would. It cannot belong to a
-/// row: the lit segment's whole job is to travel between them.
-///
-/// The travel overshoots and settles — the original is
-/// `cubic-bezier(0.37, 1.95, 0.66, 0.56)`, where the 1.95 is the overshoot.
-/// That is a spring, so it is written as one rather than approximated with a
-/// timing curve.
-struct SidebarRail: View {
-    let count: Int
-    let index: Int
-    var rowHeight: CGFloat = Design.sidebarRow
-    var tint: Color = Design.sidebarGlow
-
-    private var total: CGFloat { rowHeight * CGFloat(count) }
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            rail
-            glider.offset(y: rowHeight * CGFloat(index))
-        }
-        // Width 1 so the glow overflows instead of widening the sidebar; the
-        // rows are laid out against the rail, not against its bloom.
-        .frame(width: 1, height: total, alignment: .top)
-        .animation(.spring(response: 0.42, dampingFraction: 0.58), value: index)
-        .allowsHitTesting(false)
-    }
-
-    private var rail: some View {
-        Rectangle()
-            .fill(LinearGradient(
-                colors: [.clear, tint.opacity(0.22), .clear],
-                startPoint: .top,
-                endPoint: .bottom))
-            .frame(width: 1, height: total)
-    }
-
-    private var glider: some View {
-        ZStack(alignment: .leading) {
-            Rectangle()
-                .fill(LinearGradient(
-                    colors: [tint.opacity(0.16), .clear],
-                    startPoint: .leading,
-                    endPoint: .trailing))
-                .frame(width: 132, height: rowHeight)
-                // Feathered vertically as well as horizontally. A hard top and
-                // bottom edge on the bleed reads as a rectangle someone drew,
-                // not as light falling off the rail.
-                .mask(LinearGradient(
-                    colors: [.clear, .white, .white, .clear],
-                    startPoint: .top,
-                    endPoint: .bottom))
-
-            Capsule()
-                .fill(tint.opacity(0.85))
-                .frame(width: 3, height: rowHeight * 0.6)
-                .blur(radius: 7)
-                .offset(x: -1)
-
-            Rectangle()
-                .fill(LinearGradient(
-                    colors: [.clear, tint, .clear],
-                    startPoint: .top,
-                    endPoint: .bottom))
-                .frame(width: 1.5, height: rowHeight)
-        }
-        .frame(width: 1, height: rowHeight, alignment: .leading)
     }
 }

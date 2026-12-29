@@ -69,6 +69,11 @@ public enum HTTP {
         }
     }
 
+    /// The proxy set in QuotaBar, if one is.
+    public static var configuredProxy: ProxySpec? {
+        sessionLock.withLock { ProxySpec(currentProxy) }
+    }
+
     /// `timeout` is the request's own, which takes the place of the
     /// session's 20 seconds.
     public static func send(
@@ -141,6 +146,9 @@ public struct ProxySpec: Equatable, Sendable {
         self.port = url.port ?? (kind == .socks5 ? 1080 : 8080)
     }
 
+    /// The proxy as a URL, the way command-line tools take it in `HTTPS_PROXY`.
+    public var url: String { "\(kind.rawValue)://\(host):\(port)" }
+
     var dictionary: [AnyHashable: Any] {
         switch kind {
         case .socks5:
@@ -159,5 +167,32 @@ public struct ProxySpec: Equatable, Sendable {
                 kCFNetworkProxiesHTTPSPort as String: port,
             ]
         }
+    }
+}
+
+/// The proxy macOS is set to use for HTTPS, as a URL, when it is a fixed
+/// host and port; nil for a direct connection, or one decided by a PAC file.
+public enum SystemProxy {
+    public static func https() -> String? {
+        #if os(macOS)
+        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
+        else { return nil }
+        return https(from: settings)
+        #else
+        return nil
+        #endif
+    }
+
+    static func https(from settings: [String: Any]) -> String? {
+        func fixed(_ enable: String, _ host: String, _ port: String, scheme: String) -> String? {
+            guard (settings[enable] as? Int) == 1,
+                  let name = settings[host] as? String, !name.isEmpty,
+                  let number = settings[port] as? Int, number > 0
+            else { return nil }
+            return "\(scheme)://\(name):\(number)"
+        }
+        return fixed("HTTPSEnable", "HTTPSProxy", "HTTPSPort", scheme: "http")
+            ?? fixed("HTTPEnable", "HTTPProxy", "HTTPPort", scheme: "http")
+            ?? fixed("SOCKSEnable", "SOCKSProxy", "SOCKSPort", scheme: "socks5")
     }
 }

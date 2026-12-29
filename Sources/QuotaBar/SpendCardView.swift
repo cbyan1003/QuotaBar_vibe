@@ -11,6 +11,7 @@ struct SpendCardView: View {
     @ObservedObject var store: UsageStore
     var forExport = false
     @State private var period: SpendPeriod = .today
+    @Environment(\.colorScheme) private var scheme
 
     private var metric: SpendMetric { store.experience.spendMetric }
     private var counting: TokenCounting { store.experience.tokenCounting }
@@ -33,8 +34,8 @@ struct SpendCardView: View {
             } else if slices.isEmpty {
                 Text(L10n.t("Nothing logged in this period.", "这段时间没有记录。"))
                     .font(.system(size: 11))
-                    .foregroundStyle(Color.primary.opacity(0.45))
-                    .frame(maxWidth: .infinity, minHeight: 90)
+                    .foregroundStyle(Color.primary.opacity(0.5))
+                    .frame(maxWidth: .infinity, minHeight: 52)
             } else {
                 HStack(spacing: 16) {
                     ring
@@ -43,7 +44,7 @@ struct SpendCardView: View {
                 }
             }
         }
-        .padding(12)
+        .padding(16)
         .menuGlassCard()
         .contextMenu {
             if !forExport {
@@ -97,6 +98,8 @@ struct SpendCardView: View {
             "来自本地会话日志：\(list)。金额按公开价格估算。")
     }
 
+    private var thumb: Color { scheme == .dark ? Color.white.opacity(0.20) : Color.white.opacity(0.85) }
+
     private var periodPicker: some View {
         HStack(spacing: 2) {
             ForEach(SpendPeriod.allCases) { option in
@@ -106,8 +109,9 @@ struct SpendCardView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.primary.opacity(option == period ? 0.13 : 0)))
+                        Capsule()
+                            .fill(thumb.opacity(option == period ? 1 : 0))
+                            .shadow(color: .black.opacity(option == period ? 0.14 : 0), radius: 3, y: 1))
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(Motion.animation(Motion.spring)) { period = option }
@@ -115,7 +119,7 @@ struct SpendCardView: View {
             }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .background(Capsule().fill(Color.primary.opacity(0.07)))
     }
 
     // MARK: Data
@@ -189,10 +193,10 @@ struct SpendCardView: View {
             }
             VStack(spacing: 0) {
                 if metric == .cost && !forExport {
-                    CountUpMoney(usd: spend.usd, font: .system(size: 15, weight: .semibold, design: .monospaced), compact: true)
+                    CountUpMoney(usd: spend.usd, font: .system(size: 18, weight: .semibold, design: .rounded), compact: true)
                 } else {
                     Text(centre.value)
-                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 18, weight: .semibold, design: .rounded))
                         .foregroundStyle(Color.primary)
                         .minimumScaleFactor(0.6)
                         .lineLimit(1)
@@ -332,8 +336,6 @@ private struct MetricPicker: View {
             }
             .padding(6)
             .frame(width: 190)
-            .background(Color(white: 0.1))
-            .environment(\.colorScheme, .dark)
         }
     }
 }
@@ -353,8 +355,6 @@ private struct InfoButton: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(12)
                     .frame(width: 240, alignment: .leading)
-                    .background(Color(white: 0.1))
-                    .environment(\.colorScheme, .dark)
             }
     }
 }
